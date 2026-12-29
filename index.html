@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="description" content="All Purpose Exploration Map" />
+<title>All Purpose Exploration Map</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 36'><path d='M16 35S3 22.6 3 14a13 13 0 1 1 26 0C29 22.6 16 35 16 35Z' fill='%23171717'/><circle cx='16' cy='14' r='5' fill='white'/></svg>" />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+<link rel="stylesheet" href="assets/style.css?v=23" />
+</head>
+<body data-theme="light">
+
+<div id="loadingGate" class="gate" role="status" aria-label="Loading">
+  <div class="loader">
+    <span class="site-logo loader-logo" aria-hidden="true"><svg viewBox="0 0 32 36" focusable="false"><path d="M16 35S3 22.6 3 14a13 13 0 1 1 26 0C29 22.6 16 35 16 35Z" fill="currentColor"/><circle cx="16" cy="14" r="5" fill="var(--bg)"/></svg></span>
+    <span class="loader-ring" aria-hidden="true"></span>
+    <p class="loader-title">All Purpose Exploration Map</p>
+    <p class="loader-sub">Loading…</p>
+  </div>
+</div>
+
+<div id="setupGate" class="gate" hidden>
+  <div class="gate-card">
+    <h1>All Purpose Exploration Map</h1>
+    <p class="muted">Firebase is not configured yet. Add your values to <code>assets/firebase-config.js</code> — see <code>README.md</code>.</p>
+  </div>
+</div>
+
+<div id="authGate" class="gate" hidden>
+  <div class="gate-card">
+    <h1>All Purpose Exploration Map</h1>
+    <p id="authError" class="error" role="alert"></p>
+    <button id="btnGoogle" class="primary block" type="button">
+      <svg class="g-icon" viewBox="0 0 24 24" aria-hidden="true"><path fill="#4285F4" d="M23.5 12.3c0-.9-.1-1.5-.3-2.2H12v4.3h6.5c-.1 1.1-.8 2.8-2.4 3.9l3.7 2.9c2.2-2.1 3.7-5.1 3.7-8.9z"/><path fill="#34A853" d="M12 24c3.2 0 5.9-1.1 7.9-2.9l-3.7-2.9c-1 .7-2.4 1.2-4.2 1.2-3.2 0-5.9-2.1-6.8-5l-3.9 3C3.3 21.3 7.3 24 12 24z"/><path fill="#FBBC05" d="M5.2 14.4c-.2-.7-.4-1.5-.4-2.4s.1-1.7.4-2.4l-3.9-3C.5 8.2 0 10 0 12s.5 3.8 1.3 5.4l3.9-3z"/><path fill="#EA4335" d="M12 4.7c1.8 0 3 .8 3.7 1.4l3.3-3.2C17.9 1.1 15.2 0 12 0 7.3 0 3.3 2.7 1.3 6.6l3.9 3c.9-2.8 3.6-4.9 6.8-4.9z"/></svg>
+      Continue with Google
+    </button>
+  </div>
+</div>
+
+<div id="app" hidden>
+  <aside id="sidebar">
+    <div class="side-head">
+      <span class="site-logo" aria-hidden="true"><svg viewBox="0 0 32 36" focusable="false"><path d="M16 35S3 22.6 3 14a13 13 0 1 1 26 0C29 22.6 16 35 16 35Z" fill="currentColor"/><circle cx="16" cy="14" r="5" fill="var(--bg)"/></svg></span>
+      <h1>All Purpose Exploration Map</h1>
+      <div class="head-actions">
+        <button id="btnTheme" class="icon-btn" type="button" aria-label="Toggle theme">
+          <i data-lucide="moon" class="icon-sun-moon icon-moon"></i>
+          <i data-lucide="sun" class="icon-sun-moon icon-sun"></i>
+        </button>
+        <div class="menu-anchor">
+          <button id="btnSettings" class="icon-btn" type="button" aria-label="Settings" data-tip="Settings"><i data-lucide="settings-2"></i></button>
+          <div id="settingsMenu" class="dropdown" hidden>
+            <p id="syncStatus" class="dropdown-status">Not connected</p>
+            <button id="btnSync" class="menu-item" type="button"><i data-lucide="refresh-cw"></i>Sync from Firebase</button>
+            <button id="btnShare" class="menu-item" type="button"><i data-lucide="share-2"></i>Share my map</button>
+            <button id="btnExport" class="menu-item" type="button"><i data-lucide="download"></i>Download backup</button>
+            <label class="menu-item" for="importFile"><i data-lucide="upload"></i>Restore backup</label>
+            <input id="importFile" type="file" accept=".json,application/json" hidden />
+            <button id="btnLogout" class="menu-item" type="button"><i data-lucide="log-out"></i>Sign out</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div id="activeMapBar" hidden><span id="activeMapLabel"></span><button id="btnMyMap" class="plain" type="button">My map</button></div>
+
+    <button id="btnAdd" class="primary block" type="button"><i data-lucide="plus"></i>Add location</button>
+
+    <label class="search-field">
+      <i data-lucide="search"></i>
+      <input id="savedSearch" type="search" placeholder="Search saved locations" aria-label="Search saved locations" />
+    </label>
+
+    <div class="filter-row">
+      <select id="filterCategory" aria-label="Category"><option value="">All categories</option></select>
+      <select id="filterStatus" aria-label="Status">
+        <option value="">All statuses</option><option>Idea</option><option>Planned</option>
+        <option>Visited</option><option>Favourite</option><option>Archived</option>
+      </select>
+    </div>
+
+    <div class="list-section">
+      <div class="list-section-head">
+        <button id="btnToggleLists" class="section-toggle" type="button" aria-expanded="true">
+          <i data-lucide="chevron-down" class="chevron"></i>Lists
+        </button>
+        <button id="btnCreateList" class="icon-btn small" type="button" aria-label="Create list" data-tip="Create list"><i data-lucide="plus"></i></button>
+      </div>
+      <div id="listItems"></div>
+    </div>
+
+    <p id="resultCount" class="count"></p>
+    <div id="locationList" class="loc-list"></div>
+
+    <footer class="sidebar-foot">
+      <nav class="legal-links" aria-label="Legal">
+        <button type="button" data-legal="privacy">Privacy</button>
+        <button type="button" data-legal="terms">Terms</button>
+        <a href="LICENSE" target="_blank" rel="noopener">License</a>
+      </nav>
+      <p class="legal-copy">© 2026 altoni0n</p>
+    </footer>
+  </aside>
+  <div id="scrim" hidden></div>
+
+  <main id="mapWrap">
+    <div id="map"></div>
+
+    <div class="topbar">
+      <button id="btnSidebarToggle" class="float-btn" type="button" aria-label="Toggle sidebar" data-tip="Sidebar"><i data-lucide="panel-left"></i></button>
+      <div class="place-search">
+        <i data-lucide="search"></i>
+        <input id="placeSearch" type="search" placeholder="Search places" autocomplete="off" aria-label="Search places" />
+        <div id="placeResults" hidden></div>
+      </div>
+    </div>
+
+    <div class="map-controls">
+      <div class="menu-anchor">
+        <button id="btnLayers" class="float-btn" type="button" aria-label="Layers" data-tip="Layers"><i data-lucide="layers"></i></button>
+        <div id="layerMenu" class="dropdown layer-menu" hidden role="menu">
+          <button class="menu-item layer-opt" data-layer="standard" type="button"><i data-lucide="map"></i>Standard<i data-lucide="check" class="check"></i></button>
+          <button class="menu-item layer-opt" data-layer="satellite" type="button"><i data-lucide="satellite-dish"></i>Satellite<i data-lucide="check" class="check"></i></button>
+          <button class="menu-item layer-opt" data-layer="hybrid" type="button" aria-expanded="false" aria-controls="hybridOptions"><i data-lucide="layout-dashboard"></i>Hybrid<i data-lucide="chevron-down" class="hybrid-chevron"></i><i data-lucide="check" class="check"></i></button>
+          <div id="hybridOptions" class="hybrid-options" hidden>
+            <label class="hybrid-opt"><span class="hybrid-label"><i data-lucide="corner-down-right" class="hybrid-bullet"></i><span>Roads &amp; street names</span></span><span class="switch"><input type="checkbox" id="optRoads" checked><span class="track"></span></span></label>
+            <label class="hybrid-opt"><span class="hybrid-label"><i data-lucide="corner-down-right" class="hybrid-bullet"></i><span>Place names</span></span><span class="switch"><input type="checkbox" id="optPlaces" checked><span class="track"></span></span></label>
+          </div>
+        </div>
+      </div>
+      <button id="btnLocate" class="float-btn" type="button" aria-label="My location" data-tip="My location"><i data-lucide="locate-fixed"></i></button>
+      <div class="zoom-group">
+        <button id="btnZoomIn" class="float-btn zoom-in" type="button" aria-label="Zoom in" data-tip="Zoom in"><i data-lucide="plus"></i></button>
+        <button id="btnZoomOut" class="float-btn zoom-out" type="button" aria-label="Zoom out" data-tip="Zoom out"><i data-lucide="minus"></i></button>
+      </div>
+    </div>
+
+    <p id="pickHint" class="hint" hidden>Click the map to set the location</p>
+
+    <div id="contextMenu" class="context-menu" hidden>
+      <div class="ctx-head">
+        <i data-lucide="map-pin"></i>
+        <span id="ctxCoords">0, 0</span>
+        <button id="ctxCopyHead" class="icon-btn small" type="button" aria-label="Copy coordinates" data-tip="Copy coordinates"><i data-lucide="copy"></i></button>
+      </div>
+      <button id="ctxSave" class="menu-item ctx-action" type="button"><i data-lucide="bookmark"></i>Save this location</button>
+      <button id="ctxGoogle" class="menu-item ctx-action" type="button"><i data-lucide="external-link"></i>Open in Google Maps</button>
+      <button id="ctxCopy" class="menu-item ctx-action" type="button"><i data-lucide="copy"></i>Copy coordinates</button>
+      <button id="ctxRemoveMarker" class="menu-item ctx-action" type="button" hidden><i data-lucide="trash-2"></i>Remove marker</button>
+    </div>
+  </main>
+
+  <section id="detailPanel" hidden>
+    <div id="detailContent"></div>
+  </section>
+
+  <section id="spotPage" class="spot-page" hidden>
+    <div id="spotPageContent"></div>
+  </section>
+
+  <div id="shareModal" class="modal" hidden>
+    <div class="editor share-editor">
+      <div class="editor-head">
+        <h2>Share my map</h2>
+        <button id="btnCloseShare" class="icon-btn" type="button" aria-label="Close" data-tip="Close"><i data-lucide="x"></i></button>
+      </div>
+      <div id="shareMineSection">
+        <form id="shareForm" class="share-add">
+          <input type="email" id="shareEmail" required placeholder="person@example.com" aria-label="Email to share with" autocomplete="off" />
+          <select id="shareRole" aria-label="Access level">
+            <option value="viewer">Can view</option>
+            <option value="editor">Can edit</option>
+          </select>
+          <label class="share-check"><input type="checkbox" id="shareCanDelete" />Can delete spots</label>
+          <button class="primary" type="submit"><i data-lucide="share-2"></i>Share</button>
+        </form>
+        <h3 class="share-h3">People with access</h3>
+        <div id="shareList"><p class="muted share-empty">No one yet.</p></div>
+        <h3 class="share-h3">Deletion requests</h3>
+        <div id="deleteRequestsList"><p class="muted share-empty">None.</p></div>
+      </div>
+      <p id="shareViewOnlyNote" class="muted share-note" hidden>You’re viewing someone else’s map. Switch back to “My map” to share your own.</p>
+      <h3 class="share-h3">Shared with me</h3>
+      <div id="sharedWithMeList"><p class="muted share-empty">Nothing shared with you yet.</p></div>
+      <p class="muted share-note">People sign in with the Google account for the email you share to, then open your map from “Shared with me”. Viewers can look but not change anything; editors can add and edit locations on your map. Editors cannot delete spots unless you turn on “Delete spots” for them — otherwise their delete button sends you a deletion request to approve or deny above. If you edit at the same time, the last save wins.</p>
+    </div>
+  </div>
+
+  <div id="legalModal" class="modal" hidden>
+    <div class="editor legal-editor">
+      <div class="editor-head">
+        <h2 id="legalTitle">Privacy</h2>
+        <button id="btnCloseLegal" class="icon-btn" type="button" aria-label="Close" data-tip="Close"><i data-lucide="x"></i></button>
+      </div>
+      <div id="legalBody" class="legal-body"></div>
+    </div>
+  </div>
+
+  <div id="editorModal" class="modal" hidden>
+    <form id="editorForm" class="editor">
+      <div class="editor-head">
+        <h2 id="editorTitle">Add location</h2>
+        <button id="btnCloseEditor" class="icon-btn" type="button" aria-label="Close" data-tip="Close"><i data-lucide="x"></i></button>
+      </div>
+      <input type="hidden" id="fId" />
+      <div class="form-grid">
+        <label class="field full">Name *
+          <input id="fName" required />
+        </label>
+        <label class="field">Category
+          <select id="fCategory"></select>
+        </label>
+        <label class="field">Status
+          <select id="fStatus"><option>Idea</option><option>Planned</option><option>Visited</option><option>Favourite</option><option>Archived</option></select>
+        </label>
+        <div class="field coord-field">
+          <span>Latitude *</span>
+          <div class="coord-row">
+            <input id="fLat" required inputmode="decimal" />
+          </div>
+        </div>
+        <div class="field coord-field">
+          <span>Longitude *</span>
+          <div class="coord-row">
+            <input id="fLng" required inputmode="decimal" />
+            <button id="btnPickLocation" class="plain" type="button"><i data-lucide="map-pin"></i>Choose on map</button>
+          </div>
+        </div>
+        <label class="field">Access
+          <select id="fAccess"><option>Public</option><option>Restricted</option><option>Private</option><option>Unknown</option></select>
+        </label>
+        <label class="field">Risk
+          <select id="fRisk"><option>Low</option><option>Medium</option><option>High</option></select>
+        </label>
+        <label class="field full">Tags
+          <input id="fTags" placeholder="asylum, photography, night" />
+        </label>
+        <div class="field full">
+          <span>Lists</span>
+          <div id="listCheckboxes" class="list-checks"></div>
+        </div>
+        <div class="field full">
+          <span>Pin colour</span>
+          <div id="colorSwatches" class="swatches"></div>
+        </div>
+        <div class="field full">
+          <span>Pin icon</span>
+          <div class="pin-picker-row">
+            <span id="pinPreview" aria-hidden="true"></span>
+            <div id="symbolPicker" class="symbols"></div>
+          </div>
+        </div>
+        <label class="field full">Description
+          <textarea id="fDescription" rows="10"></textarea>
+        </label>
+      </div>
+      <div class="editor-actions">
+        <button id="btnDeleteInEditor" class="danger" type="button" hidden><i data-lucide="trash-2"></i>Delete</button>
+        <span class="spacer"></span>
+        <button id="btnCancelEditor" class="plain" type="button">Cancel</button>
+        <button class="primary" type="submit">Save</button>
+      </div>
+    </form>
+  </div>
+
+  <p id="message" class="message" hidden></p>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+<script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js" crossorigin=""></script>
+<script src="assets/firebase-config.js"></script>
+<script src="assets/app.js?v=29"></script>
+</body>
+</html>
