@@ -10,7 +10,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
 <script>try{var t=localStorage.getItem('ap-theme');if(t!=='dark'&&t!=='light')t=window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';document.documentElement.dataset.theme=t;}catch(e){}</script>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
-<link rel="stylesheet" href="assets/style.css?v=24" />
+<link rel="stylesheet" href="assets/style.css?v=28" />
 </head>
 <body data-theme="light">
 
@@ -54,7 +54,6 @@
         <div class="menu-anchor">
           <button id="btnSettings" class="icon-btn" type="button" aria-label="Settings" data-tip="Settings"><i data-lucide="settings-2"></i></button>
           <div id="settingsMenu" class="dropdown" hidden>
-            <p id="syncStatus" class="dropdown-status">Not connected</p>
             <button id="btnSync" class="menu-item" type="button"><i data-lucide="refresh-cw"></i>Sync from Firebase</button>
             <button id="btnShare" class="menu-item" type="button"><i data-lucide="share-2"></i>Share my map</button>
             <button id="btnExport" class="menu-item" type="button"><i data-lucide="download"></i>Download backup</button>
@@ -66,7 +65,7 @@
       </div>
     </div>
 
-    <div id="activeMapBar" hidden><span id="activeMapLabel"></span><button id="btnMyMap" class="plain" type="button">My map</button></div>
+    <div id="activeMapBar" hidden><span id="activeMapLabel"></span><button id="btnMyMap" class="plain" type="button"><i data-lucide="arrow-left"></i>Back to my map</button></div>
 
     <button id="btnAdd" class="primary block" type="button"><i data-lucide="plus"></i>Add location</button>
 
@@ -142,6 +141,7 @@
     <p id="pickHint" class="hint" hidden>Click the map to set the location</p>
 
     <div id="contextMenu" class="context-menu" hidden>
+      <button id="ctxHandle" class="ctx-handle" type="button" aria-label="Expand or collapse options" aria-expanded="true"><span></span></button>
       <div class="ctx-head">
         <i data-lucide="map-pin"></i>
         <span id="ctxCoords">0, 0</span>
@@ -171,11 +171,7 @@
       <div id="shareMineSection">
         <form id="shareForm" class="share-add">
           <input type="email" id="shareEmail" required placeholder="person@example.com" aria-label="Email to share with" autocomplete="off" />
-          <select id="shareRole" aria-label="Access level">
-            <option value="viewer">Can view</option>
-            <option value="editor">Can edit</option>
-          </select>
-          <label class="share-check"><input type="checkbox" id="shareCanDelete" />Can delete spots</label>
+          <button id="btnSharePerms" class="plain perm-gear-btn" type="button" aria-label="Permissions" data-tip="Permissions"><i data-lucide="settings-2"></i></button>
           <button class="primary" type="submit"><i data-lucide="share-2"></i>Share</button>
         </form>
         <h3 class="share-h3">People with access</h3>
@@ -186,7 +182,53 @@
       <p id="shareViewOnlyNote" class="muted share-note" hidden>You’re viewing someone else’s map. Switch back to “My map” to share your own.</p>
       <h3 class="share-h3">Shared with me</h3>
       <div id="sharedWithMeList"><p class="muted share-empty">Nothing shared with you yet.</p></div>
-      <p class="muted share-note">People sign in with the Google account for the email you share to, then open your map from “Shared with me”. Viewers can look but not change anything; editors can add and edit locations on your map. Editors cannot delete spots unless you turn on “Delete spots” for them — otherwise their delete button sends you a deletion request to approve or deny above. If you edit at the same time, the last save wins.</p>
+      <p class="muted share-note">People sign in with the Google account for the email you share to, then open your map from “Shared with me”. Use the gear button to fine-tune access: viewers control spot/description viewing, editors control adding, editing info or descriptions, deleting, and managing lists. Without delete permission, an editor’s delete button sends you a deletion request to approve or deny above. If you edit at the same time, the last save wins.</p>
+    </div>
+  </div>
+
+  <div id="permModal" class="modal" hidden>
+    <div class="editor perm-editor">
+      <div class="editor-head">
+        <h2 id="permTitle">Permissions</h2>
+        <button id="btnClosePerm" class="icon-btn" type="button" aria-label="Close" data-tip="Close"><i data-lucide="x"></i></button>
+      </div>
+      <div class="perm-body">
+        <div class="role-select" role="radiogroup" aria-label="Access level">
+          <label class="role-row"><span>Viewer</span><input class="role-dot" type="radio" name="permRole" value="viewer" checked /></label>
+          <label class="role-row"><span>Editor</span><input class="role-dot" type="radio" name="permRole" value="editor" /></label>
+        </div>
+        <h4>Viewer</h4>
+        <label class="perm-row"><span>View spots</span><span class="switch"><input type="checkbox" data-popup-perm="viewSpots" checked /><span class="track"></span></span></label>
+        <label class="perm-row"><span>View descriptions</span><span class="switch"><input type="checkbox" data-popup-perm="viewDescriptions" checked /><span class="track"></span></span></label>
+        <h4>Editor</h4>
+        <label class="perm-row"><span>Add spots</span><span class="switch"><input type="checkbox" data-popup-perm="addSpots" checked /><span class="track"></span></span></label>
+        <label class="perm-row"><span>Edit spot info</span><span class="switch"><input type="checkbox" data-popup-perm="editSpots" checked /><span class="track"></span></span></label>
+        <label class="perm-row"><span>Edit descriptions</span><span class="switch"><input type="checkbox" data-popup-perm="editDescription" checked /><span class="track"></span></span></label>
+        <label class="perm-row"><span>Delete spots</span><span class="switch"><input type="checkbox" data-popup-perm="deleteSpots" /><span class="track"></span></span></label>
+        <label class="perm-row"><span>Manage lists</span><span class="switch"><input type="checkbox" data-popup-perm="manageLists" checked /><span class="track"></span></span></label>
+      </div>
+      <div class="editor-actions">
+        <button id="btnPermCancel" class="plain" type="button">Cancel</button>
+        <span class="spacer"></span>
+        <button id="btnPermSave" class="primary" type="button">Save permissions</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="restoreModal" class="modal" hidden>
+    <div class="editor restore-editor">
+      <div class="editor-head">
+        <h2>Restore backup?</h2>
+        <button id="btnCloseRestore" class="icon-btn" type="button" aria-label="Close" data-tip="Close"><i data-lucide="x"></i></button>
+      </div>
+      <p id="restoreText" class="restore-text"></p>
+      <p class="muted restore-note">Restoring replaces the locations currently in your map. Downloading a backup of the current map first lets you go back to it later.</p>
+      <div class="editor-actions">
+        <button id="btnRestoreCancel" class="plain" type="button">Cancel</button>
+        <span class="spacer"></span>
+        <button id="btnRestoreNoBackup" class="plain" type="button">Restore without backup</button>
+        <button id="btnRestoreWithBackup" class="primary" type="button"><i data-lucide="download"></i>Back up current &amp; restore</button>
+      </div>
     </div>
   </div>
 
@@ -273,6 +315,6 @@
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
 <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js" crossorigin=""></script>
 <script src="assets/firebase-config.js"></script>
-<script src="assets/app.js?v=31"></script>
+<script src="assets/app.js?v=35"></script>
 </body>
 </html>

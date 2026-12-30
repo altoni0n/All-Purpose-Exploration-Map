@@ -49,7 +49,7 @@ let layerMode = (() => { try { const m = localStorage.getItem('ap-layer'); retur
 let hybridOptions = (() => { try { return { roads: true, places: true, ...JSON.parse(localStorage.getItem('ap-hybrid') || '{}') }; } catch { return { roads: true, places: true }; } })();
 function saveHybridOptions() { try { localStorage.setItem('ap-hybrid', JSON.stringify(hybridOptions)); } catch {} }
 let hybridExpanded = true; // whether Hybrid's sub-options are showing (clicking Hybrid again toggles this)
-let map = null, markers = {}, baseLayers = {}, userMarker = null, spotMapObj = null, coordMarker = null, coordMenuToken = 0, contextForCoordMarker = false, tempPinMarker = null, userLocation = null;
+let map = null, markers = {}, baseLayers = {}, userMarker = null, spotMapObj = null, coordMarker = null, coordMenuToken = 0, contextForCoordMarker = false, tempPinMarker = null, userLocation = null, contextPersistent = false;
 let savedView = (() => { try { const v = JSON.parse(localStorage.getItem('ap-map-view') || 'null'); return v && isFinite(v.lat) && isFinite(v.lng) && isFinite(v.zoom) && Math.abs(v.lat) <= 90 && Math.abs(v.lng) <= 180 ? v : null; } catch { return null; } })();
 function saveView() {
   if (!map) return;
@@ -85,7 +85,7 @@ function message(text, ms = 3200) {
   const el = $('#message'); el.textContent = text; el.hidden = false;
   clearTimeout(el._h); el._h = setTimeout(() => (el.hidden = true), ms);
 }
-function setStatus(text) { $('#syncStatus').textContent = text; }
+function setStatus(text) { const el = $('#syncStatus'); if (el) el.textContent = text; }
 function hideLoading() { const el = $('#loadingGate'); if (el) el.hidden = true; }
 function permissionHint(e) {
   return (e && String(e.code || '').includes('permission-denied'))
@@ -187,7 +187,7 @@ async function loadCloud(force = false) {
     if (cached) {
       try {
         applyParsedPayload(JSON.parse(cached.json));
-        setStatus(locations.length ? `Loaded from this device · ${locations.length} location(s)` : 'Connected. No locations yet.');
+        setStatus(locations.length ? `Loaded from Firebase · ${locations.length} location(s)` : 'Connected. No locations yet.');
         return true; // no Firestore read spent
       } catch (e) {
         console.error('Ignored corrupt local map cache', e);
@@ -249,14 +249,44 @@ function normalize(l) {
 const emailKey = (e) => String(e || '').trim().toLowerCase();
 const shareDocRef = () => FB.sdk.firestore.doc(FB.db, `shares/${FB.user.uid}`);
 const shareIndexRef = (email) => FB.sdk.firestore.doc(FB.db, `shareIndex/${emailKey(email)}`);
-let mySharesCache = [], sharedWithMeCache = [];
+let mySharesCache = [], sharedWithMeCache = [], hiddenSharedCache = [];
+// Granular permissions. Viewer group applies to everyone; editor group only
+// takes effect for editors. Legacy entries (role + canDelete) migrate here.
+function cleanPermissions(raw) {
+  const role = raw && raw.role === 'editor' ? 'editor' : 'viewer';
+  const p = raw && raw.permissions && typeof raw.permissions === 'object' ? raw.permissions : {};
+  const bool = (key, def) => (typeof p[key] === 'boolean' ? p[key] : def);
+  return {
+    viewSpots: role === 'editor' ? true : bool('viewSpots', true),
+    viewDescriptions: role === 'editor' ? true : bool('viewDescriptions', true),
+    addSpots: role === 'editor' ? bool('addSpots', true) : false,
+    editSpots: role === 'editor' ? bool('editSpots', true) : false,
+    editDescription: role === 'editor' ? bool('editDescription', true) : false,
+    deleteSpots: role === 'editor' ? bool('deleteSpots', !!(raw && raw.canDelete === true)) : false,
+    manageLists: role === 'editor' ? bool('manageLists', true) : false,
+  };
+}
+function normalizeShareEntry(x) {
+  if (!x) return null;
+  const email = emailKey(x.email);
+  if (!email.includes('@')) return null;
+  const role = x.role === 'editor' ? 'editor' : 'viewer';
+  const permissions = cleanPermissions({ ...x, role });
+  return { email, role, permissions, canDelete: permissions.deleteSpots };
+}
 function cleanShares(entries) {
   const byEmail = new Map();
   (Array.isArray(entries) ? entries : []).forEach((x) => {
-    const email = emailKey(x && x.email);
-    if (email.includes('@')) byEmail.set(email, { email, role: x.role === 'editor' ? 'editor' : 'viewer', canDelete: x.role === 'editor' && x.canDelete === true });
+    const e = normalizeShareEntry(x);
+    if (e) byEmail.set(e.email, e);
   });
   return [...byEmail.values()];
+}
+function hiddenShareIds() {
+  try { const v = JSON.parse(localStorage.getItem(`ap-hidden-shares-${FB.user && FB.user.uid}`) || '[]'); return Array.isArray(v) ? v : []; } catch { return []; }
+}
+function setHiddenShareIds(ids) {
+  try { localStorage.setItem(`ap-hidden-shares-${FB.user.uid}`, JSON.stringify(ids)); } catch {}
 }
 async function loadMyShares() {
   const snap = await FB.sdk.firestore.getDoc(shareDocRef());
@@ -267,8 +297,9 @@ async function saveMyShares(entries) {
   mySharesCache = cleanShares(entries);
   await FB.sdk.firestore.setDoc(shareDocRef(), {
     ownerUid: FB.user.uid, ownerEmail: FB.user.email || '', entries: mySharesCache,
-    viewerEmails: mySharesCache.filter((s) => s.role === 'viewer').map((s) => s.email),
-    editorEmails: mySharesCache.filter((s) => s.role === 'editor').map((s) => s.email),
+    viewerEmails: mySharesCache.filter((s) => s.role === 'viewer' && s.permissions.viewSpots).map((s) => s.email),
+    editorEmails: mySharesCache.filter((s) => s.role === 'editor' && s.permissions.viewSpots).map((s) => s.email),
+    deleteEmails: mySharesCache.filter((s) => s.permissions.deleteSpots).map((s) => s.email),
     updatedAt: new Date().toISOString(),
   });
 }
@@ -281,10 +312,39 @@ async function writeShareIndex(email, ownerUid, entryOrNull) {
   await FB.sdk.firestore.setDoc(ref, { email: emailKey(email), items, updatedAt: new Date().toISOString() });
 }
 async function loadSharedWithMe() {
-  const snap = await FB.sdk.firestore.getDoc(shareIndexRef(FB.user.email || ''));
-  const items = snap.exists() && Array.isArray(snap.data().items) ? snap.data().items : [];
-  sharedWithMeCache = items.filter((i) => i && i.ownerUid && i.ownerUid !== FB.user.uid)
-    .map((i) => ({ ownerUid: i.ownerUid, ownerEmail: i.ownerEmail || 'Shared map', role: i.role === 'editor' ? 'editor' : 'viewer' }));
+  const myEmail = emailKey(FB.user.email || '');
+  const byOwner = new Map();
+  const addItem = (ownerUid, ownerEmail, rawEntry) => {
+    if (!ownerUid || ownerUid === FB.user.uid) return;
+    const base = rawEntry ? normalizeShareEntry({ ...rawEntry, email: myEmail }) : normalizeShareEntry({ email: myEmail, role: 'viewer' });
+    byOwner.set(ownerUid, { ownerUid, ownerEmail: ownerEmail || 'Shared map', role: base.role, permissions: base.permissions });
+  };
+  // 1) Discovery: shares docs that list this email — this recovers maps whose
+  //    index entry was removed, as long as the owner still shares them.
+  let discoveredOk = 0;
+  const queries = ['viewerEmails', 'editorEmails'].map((field) => FB.sdk.firestore.getDocs(
+    FB.sdk.firestore.query(FB.sdk.firestore.collection(FB.db, 'shares'), FB.sdk.firestore.where(field, 'array-contains', myEmail))));
+  for (const res of await Promise.allSettled(queries)) {
+    if (res.status !== 'fulfilled') continue;
+    discoveredOk++;
+    res.value.forEach((snap) => {
+      const data = snap.data() || {};
+      const found = cleanShares(data.entries).find((s) => s.email === myEmail);
+      addItem(snap.id, data.ownerEmail, found);
+    });
+  }
+  // 2) Index fallback: use the per-email index only if discovery was unavailable.
+  if (discoveredOk < 2) {
+    try {
+      const snap = await FB.sdk.firestore.getDoc(shareIndexRef(FB.user.email || ''));
+      const items = snap.exists() && Array.isArray(snap.data().items) ? snap.data().items : [];
+      items.forEach((i) => { if (i && i.ownerUid && !byOwner.has(i.ownerUid)) addItem(i.ownerUid, i.ownerEmail, { email: myEmail, role: i.role, permissions: i.permissions, canDelete: i.canDelete }); });
+    } catch (e) { console.error(e); }
+  }
+  const hidden = new Set(hiddenShareIds());
+  const all = [...byOwner.values()];
+  sharedWithMeCache = all.filter((i) => !hidden.has(i.ownerUid));
+  hiddenSharedCache = all.filter((i) => hidden.has(i.ownerUid));
   return sharedWithMeCache;
 }
 function applyActiveMapUI() {
@@ -292,9 +352,8 @@ function applyActiveMapUI() {
   if (!bar) return;
   bar.hidden = !activeMap;
   if (activeMap) $('#activeMapLabel').textContent = `Viewing ${activeMap.ownerEmail || 'shared map'} · ${activeMap.role === 'editor' ? 'Can edit' : 'View only'}`;
-  const viewer = !!(activeMap && activeMap.role === 'viewer');
-  $('#btnAdd').hidden = viewer;
-  $('#btnCreateList').hidden = viewer;
+  $('#btnAdd').hidden = !!activeMap && !canAddActive();
+  $('#btnCreateList').hidden = !!activeMap && !canManageListsActive();
 }
 async function switchActiveMap(next) {
   const prev = activeMap;
@@ -311,17 +370,67 @@ async function switchActiveMap(next) {
   return ok;
 }
 async function openSharedMap(item) {
-  let role = item.role === 'editor' ? 'editor' : 'viewer', canDelete = false;
+  let role = item.role === 'editor' ? 'editor' : 'viewer';
+  let permissions = item.permissions ? cleanPermissions({ ...item, role }) : cleanPermissions({ role });
   try {
     const snap = await FB.sdk.firestore.getDoc(FB.sdk.firestore.doc(FB.db, `shares/${item.ownerUid}`));
     const found = snap.exists() ? cleanShares(snap.data().entries).find((s) => s.email === emailKey(FB.user.email)) : null;
     if (!found) { message('That map is no longer shared with you.'); await renderSharePanel(); return false; }
-    role = found.role; canDelete = found.canDelete;
+    role = found.role; permissions = found.permissions;
   } catch (e) { console.error(e); }
-  const ok = await switchActiveMap({ ownerUid: item.ownerUid, ownerEmail: item.ownerEmail || 'Shared map', role, canDelete });
+  if (!permissions.viewSpots) { message('The map owner has turned off spot viewing for your access.'); return false; }
+  const ok = await switchActiveMap({ ownerUid: item.ownerUid, ownerEmail: item.ownerEmail || 'Shared map', role, permissions });
   if (ok) { $('#shareModal').hidden = true; message(`Opened ${item.ownerEmail || 'shared map'} (${role === 'editor' ? 'can edit' : 'view only'}).`); }
   else message('Could not open that shared map — access may have been removed. Publish the new firestore.rules if this keeps happening.');
   return ok;
+}
+let permPopupTarget = null, shareDraftPerms = null, shareFormRole = 'viewer';
+function defaultSharePerms(role) { return cleanPermissions({ role }); }
+function setPermPopupValues(perms, role) {
+  const editorKeys = ['addSpots', 'editSpots', 'editDescription', 'deleteSpots', 'manageLists'];
+  const viewerKeys = ['viewSpots', 'viewDescriptions'];
+  const effective = cleanPermissions({ role, permissions: perms });
+  document.querySelectorAll('#permModal input[data-popup-perm]').forEach((i) => {
+    const key = i.dataset.popupPerm;
+    i.checked = !!effective[key];
+    i.disabled = editorKeys.includes(key) ? role !== 'editor' : (viewerKeys.includes(key) ? role === 'editor' : false);
+  });
+  const roleRadio = document.querySelector(`#permModal input[name="permRole"][value="${role}"]`);
+  if (roleRadio) roleRadio.checked = true;
+}
+function openPermPopup(target) {
+  permPopupTarget = target;
+  setPermPopupValues(target.permissions, target.role);
+  $('#permModal').hidden = false;
+  refreshIcons();
+}
+function closePermPopup() { permPopupTarget = null; const m = $('#permModal'); if (m) m.hidden = true; }
+function gatherPermPopup() {
+  const p = {};
+  document.querySelectorAll('#permModal input[data-popup-perm]').forEach((i) => { p[i.dataset.popupPerm] = i.checked; });
+  return p;
+}
+async function savePermPopup() {
+  if (!permPopupTarget) return;
+  const permissions = cleanPermissions({ role: permPopupTarget.role, permissions: gatherPermPopup() });
+  if (permPopupTarget.mode === 'new') {
+    shareDraftPerms = permissions;
+    shareFormRole = permPopupTarget.role;
+    closePermPopup();
+    return;
+  }
+  const email = permPopupTarget.email;
+  const old = mySharesCache.find((s) => s.email === email);
+  if (!old) { closePermPopup(); return; }
+  try {
+    if (old.permissions.viewSpots && !permissions.viewSpots) await writeShareIndex(email, FB.user.uid, null); // while still listed
+    const entries = mySharesCache.map((s) => s.email === email ? { ...s, role: permPopupTarget.role, permissions } : s);
+    await saveMyShares(entries);
+    if (permissions.viewSpots) await writeShareIndex(email, FB.user.uid, { role: permPopupTarget.role });
+    closePermPopup();
+    await renderSharePanel();
+    message(`Permissions updated for ${email}.`);
+  } catch (err) { console.error(err); message('Could not update permissions (' + (err.code || err.message) + ').' + permissionHint(err)); }
 }
 async function renderSharePanel() {
   const viewing = !!activeMap;
@@ -329,15 +438,17 @@ async function renderSharePanel() {
   $('#shareViewOnlyNote').hidden = !viewing;
   try {
     const withMe = await loadSharedWithMe();
-    $('#sharedWithMeList').innerHTML = withMe.length ? withMe.map((i) => `
-      <div class="share-row"><span class="share-email" title="${esc(i.ownerEmail)}">${esc(i.ownerEmail)}</span><span class="role-chip">${i.role === 'editor' ? 'Can edit' : 'Can view'}</span><button class="plain" type="button" data-withme-action="open" data-owner="${esc(i.ownerUid)}">Open</button><button class="icon-btn small" type="button" data-withme-action="unlist" data-owner="${esc(i.ownerUid)}" aria-label="Remove from my list" data-tip="Remove from my list"><i data-lucide="x"></i></button></div>`).join('')
-      : '<p class="muted share-empty">Nothing shared with you yet.</p>';
+    $('#sharedWithMeList').innerHTML = (withMe.length ? withMe.map((i) => `
+      <div class="share-row"><span class="share-email" title="${esc(i.ownerEmail)}">${esc(i.ownerEmail)}</span><span class="role-chip">${i.role === 'editor' ? 'Can edit' : 'Can view'}</span><button class="plain" type="button" data-withme-action="open" data-owner="${esc(i.ownerUid)}">Open</button><button class="icon-btn small" type="button" data-withme-action="unlist" data-owner="${esc(i.ownerUid)}" aria-label="Hide from my list" data-tip="Hide from my list"><i data-lucide="x"></i></button></div>`).join('')
+      : '<p class="muted share-empty">Nothing shared with you yet.</p>')
+      + (hiddenSharedCache.length ? `<p class="share-subhead">Hidden</p>` + hiddenSharedCache.map((i) => `
+      <div class="share-row"><span class="share-email" title="${esc(i.ownerEmail)}">${esc(i.ownerEmail)}</span><span class="role-chip">${i.role === 'editor' ? 'Can edit' : 'Can view'}</span><button class="plain" type="button" data-withme-action="restore" data-owner="${esc(i.ownerUid)}">Restore</button></div>`).join('') : '');
   } catch (e) { console.error(e); $('#sharedWithMeList').innerHTML = '<p class="muted share-empty">Could not load. Publish the new firestore.rules, then reopen this.</p>'; }
   if (!viewing) {
     try {
       const entries = await loadMyShares();
       $('#shareList').innerHTML = entries.length ? entries.map((s) => `
-        <div class="share-row"><span class="share-email" title="${esc(s.email)}">${esc(s.email)}</span><span class="role-chip">${s.role === 'editor' ? 'Can edit' : 'Can view'}</span><button class="plain" type="button" data-share-action="role" data-email="${esc(s.email)}">${s.role === 'editor' ? 'Make viewer' : 'Make editor'}</button>${s.role === 'editor' ? `<button class="plain" type="button" data-share-action="deleteperm" data-email="${esc(s.email)}">${s.canDelete ? 'Delete spots: On' : 'Delete spots: Off'}</button>` : ''}<button class="icon-btn small" type="button" data-share-action="remove" data-email="${esc(s.email)}" aria-label="Remove access for ${esc(s.email)}" data-tip="Remove access"><i data-lucide="x"></i></button></div>`).join('')
+        <div class="share-row"><span class="share-email" title="${esc(s.email)}">${esc(s.email)}</span><span class="role-chip">${s.role === 'editor' ? 'Can edit' : 'Can view'}</span><button class="plain" type="button" data-share-action="role" data-email="${esc(s.email)}">${s.role === 'editor' ? 'Make viewer' : 'Make editor'}</button><button class="icon-btn small" type="button" data-share-action="permsettings" data-email="${esc(s.email)}" aria-label="Permissions for ${esc(s.email)}" data-tip="Permissions"><i data-lucide="settings-2"></i></button><button class="icon-btn small" type="button" data-share-action="remove" data-email="${esc(s.email)}" aria-label="Remove access for ${esc(s.email)}" data-tip="Remove access"><i data-lucide="x"></i></button></div>`).join('')
         : '<p class="muted share-empty">No one yet.</p>';
       try {
         const reqs = await loadDeleteRequests(FB.user.uid);
@@ -391,20 +502,29 @@ function downloadBackup() {
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   message('Backup downloaded. Keep it somewhere safe — “Restore backup” loads it back into Firebase.');
 }
+let pendingRestore = null;
+function closeRestore() { pendingRestore = null; $('#restoreModal').hidden = true; }
+function applyPendingRestore() {
+  if (!pendingRestore) return;
+  const { cleaned, savedLists } = pendingRestore;
+  locations = cleaned;
+  customLists = [...new Set([...savedLists.map((s) => String(s).trim()).filter(Boolean), ...cleaned.flatMap((l) => l.lists)])];
+  listFilter = '';
+  closeRestore();
+  persist(); renderAll();
+  message(`Restored ${cleaned.length} location(s) to Firebase.`);
+}
 async function restoreBackup(file) {
   if (activeMap) { message('Switch back to “My map” before restoring a backup.'); return; }
   try {
     const data = JSON.parse(await file.text());
     const arr = Array.isArray(data) ? data : data.locations;
     if (!Array.isArray(arr)) throw new Error('No locations list found in that file.');
-    const cleaned = arr.filter((l) => l && isFinite(l.lat) && isFinite(l.lng)).map(normalize);
-    if (!confirm(`Restore ${cleaned.length} location(s) from this backup?\n\nThis replaces the locations currently in Firestore.`)) return;
-    locations = cleaned;
+    const cleaned = arr.filter(Boolean).map(normalize).filter((l) => isFinite(l.lat) && isFinite(l.lng));
     const savedLists = Array.isArray(data.lists) ? data.lists : [];
-    customLists = [...new Set([...savedLists.map((s) => String(s).trim()).filter(Boolean), ...cleaned.flatMap((l) => l.lists)])];
-    listFilter = '';
-    persist(); renderAll();
-    message(`Restored ${cleaned.length} location(s) to Firebase.`);
+    pendingRestore = { cleaned, savedLists };
+    $('#restoreText').textContent = `Restore ${cleaned.length} location(s) from this backup? This replaces the ${locations.length} location(s) currently in your map.`;
+    $('#restoreModal').hidden = false;
   } catch (e) {
     message('Restore failed: ' + e.message);
   }
@@ -433,11 +553,19 @@ function pinBadgeHTML(color, icon, cls = '') {
   return `<span class="pin-badge ${cls}" style="color:${esc(color)}" aria-hidden="true"><svg class="pin-shape" viewBox="0 0 32 36" focusable="false" aria-hidden="true"><path d="M16 35S3 22.6 3 14a13 13 0 1 1 26 0C29 22.6 16 35 16 35Z" fill="currentColor"/></svg><i data-lucide="${esc(icon)}" class="pin-glyph"></i></span>`;
 }
 // Plain pin silhouette with no glyph — used for temporary/search markers.
-function plainPinHTML(color) {
-  return `<span class="pin-badge" style="color:${esc(color)}" aria-hidden="true"><svg class="pin-shape" viewBox="0 0 32 36" focusable="false" aria-hidden="true"><path d="M16 35S3 22.6 3 14a13 13 0 1 1 26 0C29 22.6 16 35 16 35Z" fill="currentColor"/></svg></span>`;
+function plainPinHTML(color, cls = 'temp-pin') {
+  return `<span class="pin-badge ${cls}" style="color:${esc(color)}" aria-hidden="true"><svg class="pin-shape" viewBox="0 0 32 36" focusable="false" aria-hidden="true"><path d="M16 35S3 22.6 3 14a13 13 0 1 1 26 0C29 22.6 16 35 16 35Z" fill="currentColor"/></svg></span>`;
 }
-const canEditActive = () => !activeMap || activeMap.role === 'editor';
-const canDeleteActive = () => !activeMap || activeMap.canDelete === true; // owner always; shared editors only if granted
+// Granular permissions for the map currently being viewed (owner: all true).
+const permActive = (k) => !activeMap || !!(activeMap.permissions && activeMap.permissions[k]);
+const canViewDescActive = () => !activeMap || !activeMap.permissions || activeMap.permissions.viewDescriptions !== false;
+const descVisibleActive = () => canViewDescActive() || permActive('editDescription');
+const canAddActive = () => !activeMap || (activeMap.role === 'editor' && permActive('addSpots'));
+const canEditInfoActive = () => !activeMap || (activeMap.role === 'editor' && permActive('editSpots'));
+const canEditDescActive = () => !activeMap || (activeMap.role === 'editor' && permActive('editDescription'));
+const canManageListsActive = () => !activeMap || (activeMap.role === 'editor' && permActive('manageLists'));
+const canDeleteActive = () => !activeMap || permActive('deleteSpots'); // owner always; shared editors only if granted
+const canEditActive = () => canEditInfoActive() || canEditDescActive();
 function ensureCanEdit() {
   if (canEditActive()) return true;
   message('You’re viewing this map — only its owner (or an editor) can make changes.');
@@ -507,7 +635,7 @@ function renderLists() {
   refreshIcons();
 }
 function createList() {
-  if (!ensureCanEdit()) return;
+  if (!canManageListsActive()) { message('The map owner hasn’t given you permission to manage lists.'); return; }
   const name = (prompt('List name') || '').trim();
   if (!name) return;
   if (customLists.includes(name)) return message('That list already exists.');
@@ -516,7 +644,7 @@ function createList() {
   message(`List “${name}” created.`);
 }
 function deleteList(name) {
-  if (!ensureCanEdit()) return;
+  if (!canManageListsActive()) { message('The map owner hasn’t given you permission to manage lists.'); return; }
   if (!confirm(`Delete list “${name}”? Locations stay saved — they are only removed from this list.`)) return;
   customLists = customLists.filter((n) => n !== name);
   locations.forEach((l) => { l.lists = (l.lists || []).filter((n) => n !== name); });
@@ -582,7 +710,7 @@ function openSpotPage(id) {
     <div id="spotMap" class="spot-map"></div>
     <dl>${rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>
     <h3 class="spot-desc-head">Description</h3>
-    ${l.description ? `<p class="spot-desc">${esc(l.description)}</p>` : '<p class="spot-empty muted">No description yet.</p>'}
+    ${!descVisibleActive() ? '<p class="spot-empty muted">Description hidden by the map owner.</p>' : (l.description ? `<p class="spot-desc">${esc(l.description)}</p>` : '<p class="spot-empty muted">No description yet.</p>')}
     <div class="spot-actions">
       ${canEditActive() ? '<button id="sEdit" class="plain" type="button"><i data-lucide="pencil"></i>Edit</button>' : ''}
       <a class="plain" target="_blank" rel="noopener" href="https://www.google.com/maps/dir/?api=1&destination=${l.lat},${l.lng}"><i data-lucide="navigation"></i>Directions</a>
@@ -658,7 +786,11 @@ function syncPickers() {
   if (preview) { preview.innerHTML = pinBadgeHTML(selectedColor, selectedIcon); refreshIcons(); }
 }
 function openEditor(loc = null, coords = null) {
-  if (!ensureCanEdit()) return;
+  if (loc) {
+    if (!canEditInfoActive() && !canEditDescActive()) return message('The map owner hasn’t given you permission to edit this spot.');
+  } else if (!canAddActive()) {
+    return message(activeMap ? 'The map owner hasn’t given you permission to add spots.' : 'You’re viewing this map — only its owner (or an editor) can make changes.');
+  }
   $('#editorTitle').textContent = loc ? 'Edit location' : 'Add location';
   $('#fId').value = loc ? loc.id : '';
   $('#fName').value = loc ? loc.name : '';
@@ -675,6 +807,17 @@ function openEditor(loc = null, coords = null) {
   selectedIcon = loc ? pinIcon(loc) : (p.icon || 'map-pin');
   syncPickers();
   buildListCheckboxes(loc ? (loc.lists || []) : []);
+  // Granular editor permissions: info fields vs description are gated separately.
+  const infoEnabled = loc ? canEditInfoActive() : canAddActive();
+  const descEnabled = loc ? canEditDescActive() : (canAddActive() && canEditDescActive());
+  ['fName', 'fCategory', 'fStatus', 'fLat', 'fLng', 'fAccess', 'fRisk', 'fTags'].forEach((id) => { $('#' + id).disabled = !infoEnabled; });
+  $('#btnPickLocation').disabled = !infoEnabled;
+  document.querySelectorAll('#listCheckboxes input').forEach((i) => { i.disabled = !infoEnabled; });
+  document.querySelectorAll('.swatch[data-color], .sym').forEach((b) => { b.disabled = !infoEnabled; });
+  const customInput = $('#customColor');
+  if (customInput) customInput.disabled = !infoEnabled;
+  $('#fDescription').disabled = !descEnabled;
+  if (loc && !descVisibleActive()) $('#fDescription').value = '';
   const delBtn = $('#btnDeleteInEditor');
   delBtn.hidden = !loc;
   if (loc) {
@@ -726,7 +869,7 @@ function initMap() {
     if (Date.now() - lpFiredAt < 900) return; // long-press already opened it
     openContextMenu(e.latlng, e.originalEvent.clientX, e.originalEvent.clientY);
   });
-  map.on('movestart', () => closeContextMenu());
+  map.on('movestart', () => { if (!contextPersistent) closeContextMenu(); });
 }
 function refreshBase() {
   if (!map) return;
@@ -788,10 +931,18 @@ function showTempPin(latlng) {
     interactive: false,
   }).addTo(map);
 }
+function setContextSheetCollapsed(collapsed) {
+  const menu = $('#contextMenu');
+  if (menu) menu.classList.toggle('sheet-collapsed', collapsed);
+  const handle = $('#ctxHandle');
+  if (handle) handle.setAttribute('aria-expanded', String(!collapsed));
+}
 function openContextMenu(latlng, clientX, clientY, options = {}) {
   const fromCoordMarker = !!(options && options.fromCoordMarker);
   contextLatLng = latlng;
   contextForCoordMarker = fromCoordMarker;
+  // On mobile the sheet (and its pin) survives pan/zoom — only a tap elsewhere dismisses it.
+  contextPersistent = !!(options.tempPin || fromCoordMarker) && window.innerWidth <= 820;
   if (options && options.tempPin) showTempPin(latlng); else removeTempPin();
   const removeBtn = $('#ctxRemoveMarker');
   if (removeBtn) removeBtn.hidden = !fromCoordMarker;
@@ -807,8 +958,15 @@ function openContextMenu(latlng, clientX, clientY, options = {}) {
   let top = Math.max(8, Math.min(clientY, window.innerHeight - r.height - 8));
   menu.style.left = left + 'px';
   menu.style.top = top + 'px';
+  menu.style.maxHeight = '';
+  setContextSheetCollapsed(false);
 }
-function closeContextMenu() { removeTempPin(); const m = $('#contextMenu'); if (m) m.hidden = true; }
+function closeContextMenu() {
+  removeTempPin();
+  contextPersistent = false;
+  const m = $('#contextMenu');
+  if (m) { m.hidden = true; m.style.maxHeight = ''; setContextSheetCollapsed(false); }
+}
 async function copyContextCoords() {
   if (!contextLatLng) return;
   const text = `${contextLatLng.lat}, ${contextLatLng.lng}`;
@@ -1154,8 +1312,40 @@ function wireUI() {
     if (coordMarker && map) { map.removeLayer(coordMarker); coordMarker = null; }
     contextForCoordMarker = false;
     closeContextMenu();
-    message('Marker removed.');
+    message('Temporary marker removed.');
   });
+  // Mobile bottom sheet: drag the handle, or tap it, to snap between expanded/collapsed.
+  (() => {
+    const handle = $('#ctxHandle'), menu = $('#contextMenu');
+    if (!handle || !menu) return;
+    let drag = null;
+    handle.addEventListener('pointerdown', (e) => {
+      if (window.innerWidth > 820) return;
+      drag = { y: e.clientY, h: menu.getBoundingClientRect().height, full: menu.scrollHeight, moved: false, wasCollapsed: menu.classList.contains('sheet-collapsed') };
+      handle.setPointerCapture(e.pointerId);
+    });
+    handle.addEventListener('pointermove', (e) => {
+      if (!drag) return;
+      const dy = e.clientY - drag.y;
+      if (Math.abs(dy) > 4) drag.moved = true;
+      const minH = 92, maxH = Math.max(minH, drag.full);
+      menu.style.transition = 'none';
+      menu.style.maxHeight = Math.round(Math.min(maxH, Math.max(minH, drag.h - dy))) + 'px';
+    });
+    const endDrag = (e) => {
+      if (!drag) return;
+      const dy = e.clientY - drag.y, was = drag.moved, wasCollapsed = drag.wasCollapsed;
+      drag = null;
+      menu.style.transition = '';
+      menu.style.maxHeight = '';
+      if (!was) { setContextSheetCollapsed(!wasCollapsed); return; } // tap toggles
+      if (dy < -35) setContextSheetCollapsed(false);
+      else if (dy > 35) setContextSheetCollapsed(true);
+      else setContextSheetCollapsed(wasCollapsed); // snap back
+    };
+    handle.addEventListener('pointerup', endDrag);
+    handle.addEventListener('pointercancel', endDrag);
+  })();
   $('#btnToggleLists').addEventListener('click', () => {
     const section = document.querySelector('.list-section');
     const collapsed = section.classList.toggle('collapsed');
@@ -1178,7 +1368,10 @@ function wireUI() {
 
   $('#editorForm').addEventListener('submit', (e) => {
     e.preventDefault();
-    if (!ensureCanEdit()) return;
+    const existingId = $('#fId').value;
+    if (existingId) {
+      if (!canEditInfoActive() && !canEditDescActive()) return message('The map owner hasn’t given you permission to edit this spot.');
+    } else if (!canAddActive()) return message('The map owner hasn’t given you permission to add spots.');
     const lat = parseFloat($('#fLat').value), lng = parseFloat($('#fLng').value);
     if (!isFinite(lat) || lat < -90 || lat > 90) return message('Latitude must be between -90 and 90.');
     if (!isFinite(lng) || lng < -180 || lng > 180) return message('Longitude must be between -180 and 180.');
@@ -1187,7 +1380,7 @@ function wireUI() {
       lat, lng, access: $('#fAccess').value, risk: $('#fRisk').value,
       tags: parseTags($('#fTags').value), lists: [...document.querySelectorAll('input[name="listCheck"]:checked')].map((i) => i.value),
       color: selectedColor, symbol: selectedIcon,
-      description: $('#fDescription').value, updatedAt: new Date().toISOString(),
+      description: canEditDescActive() ? $('#fDescription').value : ((locations.find((x) => x.id === existingId) || {}).description || ''), updatedAt: new Date().toISOString(),
     };
     const id = $('#fId').value;
     if (id) {
@@ -1231,7 +1424,7 @@ function wireUI() {
   document.addEventListener('click', (e) => {
     if (!e.target.closest('.place-search')) $('#placeResults').hidden = true;
     if (!e.target.closest('.menu-anchor')) { $('#settingsMenu').hidden = true; $('#layerMenu').hidden = true; }
-    if (!e.target.closest('#contextMenu')) closeContextMenu();
+    if (!e.target.closest('#contextMenu') && !contextPersistent) closeContextMenu(); // persistent mobile sheet: Leaflet tap (map click) dismisses it, drags don't
   });
 
   $('#btnShare').addEventListener('click', () => {
@@ -1245,18 +1438,37 @@ function wireUI() {
   $('#btnCloseShare').addEventListener('click', () => { $('#shareModal').hidden = true; });
   $('#shareModal').addEventListener('click', (e) => { if (e.target.id === 'shareModal') $('#shareModal').hidden = true; });
   $('#btnMyMap').addEventListener('click', async () => { if (activeMap) { await switchActiveMap(null); message('Back to your map.'); } });
+  function syncShareFormPerms() { shareDraftPerms = defaultSharePerms(shareFormRole); }
+  $('#btnSharePerms').addEventListener('click', () => openPermPopup({ mode: 'new', role: shareFormRole, permissions: shareDraftPerms || defaultSharePerms(shareFormRole) }));
+  document.querySelectorAll('#permModal input[name="permRole"]').forEach((radio) => radio.addEventListener('change', () => {
+    if (!permPopupTarget || !radio.checked) return;
+    const role = radio.value;
+    permPopupTarget.role = role;
+    const gathered = gatherPermPopup();
+    const perms = permPopupTarget.mode === 'new'
+      ? defaultSharePerms(role)
+      : cleanPermissions({ role, permissions: { ...gathered, ...(role === 'editor' ? { addSpots: true, editSpots: true, editDescription: true, deleteSpots: false, manageLists: true } : {}) } });
+    setPermPopupValues(perms, role);
+  }));
+  $('#btnClosePerm').addEventListener('click', closePermPopup);
+  $('#btnPermCancel').addEventListener('click', closePermPopup);
+  $('#btnPermSave').addEventListener('click', savePermPopup);
+  $('#permModal').addEventListener('click', (e) => { if (e.target.id === 'permModal') closePermPopup(); });
+  syncShareFormPerms();
   $('#shareForm').addEventListener('submit', async (e) => {
     e.preventDefault();
     if (activeMap) return message('Switch back to “My map” to share your own map.');
-    const email = emailKey($('#shareEmail').value), role = $('#shareRole').value;
-    const canDelete = role === 'editor' && $('#shareCanDelete').checked;
+    const email = emailKey($('#shareEmail').value), role = shareFormRole;
+    const permissions = shareDraftPerms || defaultSharePerms(role);
     if (!email.includes('@')) return message('Enter a valid email address.');
     if (email === emailKey(FB.user && FB.user.email)) return message('That’s your own email — you already own this map.');
     try {
-      const entries = cleanShares([...(await loadMyShares()).filter((s) => s.email !== email), { email, role, canDelete }]);
+      const entries = cleanShares([...(await loadMyShares()).filter((s) => s.email !== email), { email, role, permissions }]);
       await saveMyShares(entries);
-      await writeShareIndex(email, FB.user.uid, { role });
-      $('#shareEmail').value = ''; $('#shareCanDelete').checked = false;
+      const entry = entries.find((s) => s.email === email);
+      if (entry && entry.permissions.viewSpots) await writeShareIndex(email, FB.user.uid, { role });
+      $('#shareEmail').value = '';
+      syncShareFormPerms();
       await renderSharePanel();
       message(`Shared with ${email} — they can ${role === 'editor' ? 'edit' : 'view'} it after signing in with that Google account.`);
     } catch (err) { console.error(err); message('Sharing failed (' + (err.code || err.message) + ').' + permissionHint(err)); }
@@ -1266,24 +1478,27 @@ function wireUI() {
     if (!btn) return;
     const email = btn.dataset.email;
     try {
+      if (btn.dataset.shareAction === 'permsettings') {
+        const entry = mySharesCache.find((s) => s.email === email);
+        if (entry) openPermPopup({ mode: 'existing', email, role: entry.role, permissions: entry.permissions });
+        return;
+      }
       if (btn.dataset.shareAction === 'remove') {
         await writeShareIndex(email, FB.user.uid, null); // first, while the email is still listed
         await saveMyShares(mySharesCache.filter((s) => s.email !== email));
         message(`Removed ${email}’s access.`);
-      } else if (btn.dataset.shareAction === 'deleteperm') {
-        const entries = mySharesCache.map((s) => s.email === email ? { ...s, canDelete: !s.canDelete } : s);
-        const entry = entries.find((s) => s.email === email);
-        await saveMyShares(entries);
-        message(`${email} can ${entry.canDelete ? 'now delete spots' : 'no longer delete spots directly (they’ll need to request deletions)'}.`);
       } else {
         const entries = mySharesCache.map((s) => {
           if (s.email !== email) return s;
           const role = s.role === 'editor' ? 'viewer' : 'editor';
-          return { ...s, role, canDelete: role === 'editor' ? s.canDelete : false };
+          const permissions = role === 'editor'
+            ? { viewSpots: s.permissions.viewSpots, viewDescriptions: s.permissions.viewDescriptions, addSpots: true, editSpots: true, editDescription: true, deleteSpots: false, manageLists: true }
+            : { ...s.permissions, addSpots: false, editSpots: false, editDescription: false, deleteSpots: false, manageLists: false };
+          return { ...s, role, permissions };
         });
         const entry = entries.find((s) => s.email === email);
         await saveMyShares(entries);
-        await writeShareIndex(email, FB.user.uid, entry);
+        if (entry.permissions.viewSpots) await writeShareIndex(email, FB.user.uid, entry);
         message(`${email} can now ${entry.role === 'editor' ? 'edit' : 'view'} your map.`);
       }
       await renderSharePanel();
@@ -1314,14 +1529,21 @@ function wireUI() {
   $('#sharedWithMeList').addEventListener('click', async (e) => {
     const btn = e.target.closest('[data-withme-action]');
     if (!btn) return;
-    const item = sharedWithMeCache.find((i) => i.ownerUid === btn.dataset.owner);
+    const item = sharedWithMeCache.find((i) => i.ownerUid === btn.dataset.owner) || hiddenSharedCache.find((i) => i.ownerUid === btn.dataset.owner);
     if (!item) return;
     if (btn.dataset.withmeAction === 'open') { await openSharedMap(item); return; }
-    try {
-      await writeShareIndex(FB.user.email, item.ownerUid, null);
+    if (btn.dataset.withmeAction === 'restore') {
+      setHiddenShareIds(hiddenShareIds().filter((id) => id !== item.ownerUid));
       await renderSharePanel();
-      message('Removed from your shared list. The owner can re-share it any time.');
-    } catch (err) { console.error(err); message('Could not remove it (' + (err.code || err.message) + ').' + permissionHint(err)); }
+      message('Shared map restored to your list.');
+      return;
+    }
+    // Hide only (kept recoverable below, and rediscovered from the owner's
+    // share list on future visits) — this no longer orphans the shared map.
+    const ids = hiddenShareIds();
+    if (!ids.includes(item.ownerUid)) setHiddenShareIds([...ids, item.ownerUid]);
+    await renderSharePanel();
+    message('Hidden from your list. The owner hasn’t removed your access — restore it below any time.');
   });
 
   $('#btnSync').addEventListener('click', async () => {
@@ -1331,11 +1553,16 @@ function wireUI() {
   });
   $('#btnExport').addEventListener('click', downloadBackup);
   $('#importFile').addEventListener('change', (e) => { if (e.target.files[0]) restoreBackup(e.target.files[0]); e.target.value = ''; });
+  $('#btnCloseRestore').addEventListener('click', closeRestore);
+  $('#btnRestoreCancel').addEventListener('click', closeRestore);
+  $('#restoreModal').addEventListener('click', (e) => { if (e.target.id === 'restoreModal') closeRestore(); });
+  $('#btnRestoreNoBackup').addEventListener('click', applyPendingRestore);
+  $('#btnRestoreWithBackup').addEventListener('click', () => { downloadBackup(); applyPendingRestore(); });
   $('#btnLogout').addEventListener('click', async () => { clearMapCache(FB.user && FB.user.uid); try { await FB.sdk.auth.signOut(FB.auth); } catch {} });
 
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
-    closeEditor(); closeSpotPage(); closeLegal(); $('#shareModal').hidden = true; closeDetail(); setPickMode(false); closeContextMenu(); closeSidebarMobile();
+    closeEditor(); closeSpotPage(); closeRestore(); closePermPopup(); closeLegal(); $('#shareModal').hidden = true; closeDetail(); setPickMode(false); closeContextMenu(); closeSidebarMobile();
     $('#placeResults').hidden = true; $('#settingsMenu').hidden = true; $('#layerMenu').hidden = true;
   });
 
