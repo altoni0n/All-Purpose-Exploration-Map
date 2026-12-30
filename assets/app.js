@@ -49,7 +49,7 @@ let layerMode = (() => { try { const m = localStorage.getItem('ap-layer'); retur
 let hybridOptions = (() => { try { return { roads: true, places: true, ...JSON.parse(localStorage.getItem('ap-hybrid') || '{}') }; } catch { return { roads: true, places: true }; } })();
 function saveHybridOptions() { try { localStorage.setItem('ap-hybrid', JSON.stringify(hybridOptions)); } catch {} }
 let hybridExpanded = true; // whether Hybrid's sub-options are showing (clicking Hybrid again toggles this)
-let map = null, markers = {}, baseLayers = {}, userMarker = null, spotMapObj = null, coordMarker = null, coordMenuToken = 0, contextForCoordMarker = false;
+let map = null, markers = {}, baseLayers = {}, userMarker = null, spotMapObj = null, coordMarker = null, coordMenuToken = 0, contextForCoordMarker = false, tempPinMarker = null, userLocation = null;
 let savedView = (() => { try { const v = JSON.parse(localStorage.getItem('ap-map-view') || 'null'); return v && isFinite(v.lat) && isFinite(v.lng) && isFinite(v.zoom) && Math.abs(v.lat) <= 90 && Math.abs(v.lng) <= 180 ? v : null; } catch { return null; } })();
 function saveView() {
   if (!map) return;
@@ -68,11 +68,15 @@ const FB = { user: null, auth: null, db: null, sdk: null, ready: false, config: 
 FB.configured = !!(FB.config.apiKey && !String(FB.config.apiKey).startsWith('YOUR_') && FB.config.projectId && !String(FB.config.projectId).startsWith('YOUR_'));
 
 /* ---------- Theme ---------- */
-function applyTheme(theme) {
+function applyTheme(theme, persist = true) {
   document.body.dataset.theme = theme;
+  document.documentElement.dataset.theme = theme;
   $('#btnTheme').dataset.tip = theme === 'dark' ? 'Light mode' : 'Dark mode';
-  try { localStorage.setItem('ap-theme', theme); } catch {}
+  if (persist) { try { localStorage.setItem('ap-theme', theme); } catch {} }
   if (map && layerMode === 'standard') refreshBase();
+}
+function systemTheme() {
+  try { return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'; } catch { return 'light'; }
 }
 function currentTheme() { return document.body.dataset.theme || 'light'; }
 
@@ -428,6 +432,10 @@ function pinIcon(l) {
 function pinBadgeHTML(color, icon, cls = '') {
   return `<span class="pin-badge ${cls}" style="color:${esc(color)}" aria-hidden="true"><svg class="pin-shape" viewBox="0 0 32 36" focusable="false" aria-hidden="true"><path d="M16 35S3 22.6 3 14a13 13 0 1 1 26 0C29 22.6 16 35 16 35Z" fill="currentColor"/></svg><i data-lucide="${esc(icon)}" class="pin-glyph"></i></span>`;
 }
+// Plain pin silhouette with no glyph — used for temporary/search markers.
+function plainPinHTML(color) {
+  return `<span class="pin-badge" style="color:${esc(color)}" aria-hidden="true"><svg class="pin-shape" viewBox="0 0 32 36" focusable="false" aria-hidden="true"><path d="M16 35S3 22.6 3 14a13 13 0 1 1 26 0C29 22.6 16 35 16 35Z" fill="currentColor"/></svg></span>`;
+}
 const canEditActive = () => !activeMap || activeMap.role === 'editor';
 const canDeleteActive = () => !activeMap || activeMap.canDelete === true; // owner always; shared editors only if granted
 function ensureCanEdit() {
@@ -769,9 +777,22 @@ function applyPickSnapshot() {
 }
 
 /* ---------- Context menu (right-click / long-press) ---------- */
-function openContextMenu(latlng, clientX, clientY, fromCoordMarker = false) {
+function removeTempPin() {
+  if (tempPinMarker && map) { map.removeLayer(tempPinMarker); tempPinMarker = null; }
+}
+function showTempPin(latlng) {
+  removeTempPin();
+  if (!map || typeof L === 'undefined') return;
+  tempPinMarker = L.marker([latlng.lat, latlng.lng], {
+    icon: L.divIcon({ className: 'pin-wrap', html: `<div class="map-pin">${plainPinHTML('#b42318')}</div>`, iconSize: [30, 34], iconAnchor: [15, 32] }),
+    interactive: false,
+  }).addTo(map);
+}
+function openContextMenu(latlng, clientX, clientY, options = {}) {
+  const fromCoordMarker = !!(options && options.fromCoordMarker);
   contextLatLng = latlng;
   contextForCoordMarker = fromCoordMarker;
+  if (options && options.tempPin) showTempPin(latlng); else removeTempPin();
   const removeBtn = $('#ctxRemoveMarker');
   if (removeBtn) removeBtn.hidden = !fromCoordMarker;
   const menu = $('#contextMenu');
@@ -787,7 +808,7 @@ function openContextMenu(latlng, clientX, clientY, fromCoordMarker = false) {
   menu.style.left = left + 'px';
   menu.style.top = top + 'px';
 }
-function closeContextMenu() { const m = $('#contextMenu'); if (m) m.hidden = true; }
+function closeContextMenu() { removeTempPin(); const m = $('#contextMenu'); if (m) m.hidden = true; }
 async function copyContextCoords() {
   if (!contextLatLng) return;
   const text = `${contextLatLng.lat}, ${contextLatLng.lng}`;
@@ -809,7 +830,7 @@ function setupLongPress(container) {
       const rect = container.getBoundingClientRect();
       const ll = map.containerPointToLatLng(L.point(lpStart.x - rect.left, lpStart.y - rect.top));
       lpFiredAt = Date.now();
-      openContextMenu(ll, lpStart.x, lpStart.y);
+      openContextMenu(ll, lpStart.x, lpStart.y, { tempPin: true }); // mobile: finger hides the point, pin marks it
       if (navigator.vibrate) navigator.vibrate(10);
     }, 520);
   });
@@ -820,10 +841,42 @@ function setupLongPress(container) {
   container.addEventListener('pointerup', end);
   container.addEventListener('pointercancel', end);
 }
+function fetchUserLocation() {
+  return new Promise((resolve) => {
+    if (!navigator.geolocation) return resolve(null);
+    navigator.geolocation.getCurrentPosition((p) => {
+      userLocation = { lat: p.coords.latitude, lng: p.coords.longitude };
+      resolve(userLocation);
+    }, () => resolve(null), { enableHighAccuracy: true, timeout: 5000, maximumAge: 60000 });
+  });
+}
+// Distance sorting only when location permission has already been granted —
+// searching never pops a permission prompt of its own.
+async function userLocationIfPermitted() {
+  if (userLocation) return userLocation;
+  try {
+    if (!navigator.permissions?.query) return null;
+    const st = await navigator.permissions.query({ name: 'geolocation' });
+    if (!st || st.state !== 'granted') return null;
+  } catch { return null; }
+  return fetchUserLocation();
+}
+function distanceKm(a, b) {
+  const rad = Math.PI / 180;
+  const dLat = (b.lat - a.lat) * rad, dLng = (b.lng - a.lng) * rad;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin(dLng / 2) ** 2;
+  return 6371 * 2 * Math.asin(Math.sqrt(h));
+}
+function formatDistance(km) {
+  if (km < 1) return `${Math.round(km * 1000)} m`;
+  if (km < 10) return `${km.toFixed(1)} km`;
+  return `${Math.round(km)} km`;
+}
 function locateMe() {
   if (!navigator.geolocation) return message('Location is not available on this device.');
   navigator.geolocation.getCurrentPosition((p) => {
     const { latitude: lat, longitude: lng } = p.coords;
+    userLocation = { lat, lng };
     if (userMarker) map.removeLayer(userMarker);
     userMarker = L.circleMarker([lat, lng], { radius: 8, color: '#fff', weight: 2, fillColor: '#175cd3', fillOpacity: 1 }).addTo(map).bindPopup('You are here');
     map.flyTo([lat, lng], 15, { duration: 1 });
@@ -859,11 +912,11 @@ function goToCoordinates(c) {
   $('#placeResults').hidden = true;
   if (coordMarker) { map.removeLayer(coordMarker); coordMarker = null; }
   coordMarker = L.marker([c.lat, c.lng], {
-    icon: L.divIcon({ className: 'pin-wrap', html: `<div class="map-pin">${pinBadgeHTML('#b42318', 'map-pin')}</div>`, iconSize: [30, 34], iconAnchor: [15, 32] }),
+    icon: L.divIcon({ className: 'pin-wrap', html: `<div class="map-pin">${plainPinHTML('#b42318')}</div>`, iconSize: [30, 34], iconAnchor: [15, 32] }),
   }).addTo(map);
   coordMarker.on('click', (e) => {
     if (e.originalEvent) e.originalEvent.stopPropagation(); // keep the map/document click handlers from closing the menu
-    openContextMenu(e.latlng, e.originalEvent.clientX, e.originalEvent.clientY, true);
+    openContextMenu(e.latlng, e.originalEvent.clientX, e.originalEvent.clientY, { fromCoordMarker: true });
   });
   map.flyTo([c.lat, c.lng], Math.max(map.getZoom(), 18), { duration: 1.4 });
   // Once the flight lands, open the same options menu as a map right-click.
@@ -874,7 +927,7 @@ function goToCoordinates(c) {
     opened = true;
     const pt = map.latLngToContainerPoint([c.lat, c.lng]);
     const rect = map.getContainer().getBoundingClientRect();
-    openContextMenu(L.latLng(c.lat, c.lng), rect.left + pt.x + 14, rect.top + pt.y - 12, true);
+    openContextMenu(L.latLng(c.lat, c.lng), rect.left + pt.x + 14, rect.top + pt.y - 12, { fromCoordMarker: true });
   };
   map.once('moveend', openMenu);
   setTimeout(openMenu, 1700); // fallback if the flight was already at the destination
@@ -884,7 +937,7 @@ async function placeSearch(q) {
   q = q.trim();
   if (q.length < 3) { box.hidden = true; return; }
   const coords = parseCoordinates(q);
-  const saved = locations.filter((l) => (l.name + ' ' + l.category + ' ' + (l.tags || []).join(' ')).toLowerCase().includes(q.toLowerCase())).slice(0, 4);
+  const savedAll = locations.filter((l) => (l.name + ' ' + l.category + ' ' + (l.tags || []).join(' ')).toLowerCase().includes(q.toLowerCase()));
   let remote = [];
   if (!coords) {
     try {
@@ -894,11 +947,24 @@ async function placeSearch(q) {
       if (res.ok) remote = await res.json();
     } catch {}
   }
-  if (!coords && !remote.length && !saved.length) { box.innerHTML = `<button disabled>No results for “${esc(q)}”</button>`; box.hidden = false; return; }
-  box.innerHTML =
-    (coords ? `<div class="lbl">Coordinates</div><button data-coords="${coords.lat},${coords.lng}">Go to coordinates<small>${coords.lat.toFixed(6)}, ${coords.lng.toFixed(6)}</small></button>` : '') +
-    (saved.length ? '<div class="lbl">Saved locations</div>' + saved.map((l) => `<button data-save="${l.id}">${esc(l.name)}<small>${esc(l.category)} · ${l.lat.toFixed(4)}, ${l.lng.toFixed(4)}</small></button>`).join('') : '') +
-    (remote.length ? '<div class="lbl">Places</div>' + remote.map((r, i) => `<button data-remote="${i}">${esc(r.display_name.split(',')[0])}<small>${esc(r.display_name)}</small></button>`).join('') : '');
+  if (!coords && !remote.length && !savedAll.length) { box.innerHTML = `<button disabled>No results for “${esc(q)}”</button>`; box.hidden = false; return; }
+  const coordsHtml = coords ? `<div class="lbl">Coordinates</div><button data-coords="${coords.lat},${coords.lng}">Go to coordinates<small>${coords.lat.toFixed(6)}, ${coords.lng.toFixed(6)}</small></button>` : '';
+  const here = coords ? null : await userLocationIfPermitted();
+  let resultsHtml = '';
+  if (here) {
+    // Location permission already granted: one combined list, closest first.
+    const items = [
+      ...savedAll.map((l) => ({ kind: 'save', id: l.id, title: l.name, sub: `${formatDistance(distanceKm(here, l))} away · ${l.category}`, dist: distanceKm(here, l) })),
+      ...remote.map((r, i) => { const p = { lat: +r.lat, lng: +r.lon }; return { kind: 'remote', id: i, title: r.display_name.split(',')[0], sub: `${formatDistance(distanceKm(here, p))} away · ${r.display_name}`, dist: distanceKm(here, p) }; }),
+    ].sort((a, b) => a.dist - b.dist).slice(0, 8);
+    resultsHtml = items.map((it) => `<button data-${it.kind}="${esc(it.id)}">${esc(it.title)}<small>${esc(it.sub)}</small></button>`).join('');
+  } else {
+    const saved = savedAll.slice(0, 4);
+    resultsHtml =
+      (saved.length ? '<div class="lbl">Saved locations</div>' + saved.map((l) => `<button data-save="${l.id}">${esc(l.name)}<small>${esc(l.category)} · ${l.lat.toFixed(4)}, ${l.lng.toFixed(4)}</small></button>`).join('') : '') +
+      (remote.length ? '<div class="lbl">Places</div>' + remote.map((r, i) => `<button data-remote="${i}">${esc(r.display_name.split(',')[0])}<small>${esc(r.display_name)}</small></button>`).join('') : '');
+  }
+  box.innerHTML = coordsHtml + resultsHtml;
   box.hidden = false;
   box.querySelectorAll('[data-coords]').forEach((b) => b.addEventListener('click', () => {
     const [lat, lng] = b.dataset.coords.split(',').map(Number);
@@ -1284,9 +1350,23 @@ function wireUI() {
 (async function boot() {
   buildEditorControls();
   wireUI();
-  let savedTheme = 'light';
-  try { savedTheme = localStorage.getItem('ap-theme') || 'light'; } catch {}
-  applyTheme(savedTheme === 'dark' ? 'dark' : 'light');
+  let savedTheme = null;
+  try { savedTheme = localStorage.getItem('ap-theme'); } catch {}
+  if (savedTheme === 'dark' || savedTheme === 'light') {
+    applyTheme(savedTheme); // explicit choice wins
+  } else {
+    applyTheme(systemTheme(), false); // no choice yet: follow the OS/browser theme
+    try {
+      const mq = window.matchMedia('(prefers-color-scheme: dark)');
+      const onSystemTheme = (e) => {
+        let manual = null;
+        try { manual = localStorage.getItem('ap-theme'); } catch {}
+        if (!manual) applyTheme(e.matches ? 'dark' : 'light', false);
+      };
+      if (mq.addEventListener) mq.addEventListener('change', onSystemTheme);
+      else if (mq.addListener) mq.addListener(onSystemTheme);
+    } catch {}
+  }
   setLayerMode(layerMode); // restore the remembered Standard/Satellite/Hybrid choice
   refreshIcons();
 
