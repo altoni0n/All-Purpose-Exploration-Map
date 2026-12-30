@@ -355,6 +355,7 @@ body[data-theme="dark"] .icon-moon{display:none}
 
 /* Message */
 .message{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);z-index:4000;background:var(--invert-bg);color:var(--invert-text);padding:10px 18px;border-radius:999px;box-shadow:var(--shadow-md);font-size:13.5px;font-weight:500;margin:0;max-width:92vw;text-align:center;animation:pop .18s var(--ease)}
+.toast-spinner{display:inline-block;width:14px;height:14px;margin-right:8px;border-radius:50%;vertical-align:-2px;border:2px solid color-mix(in srgb,var(--invert-text) 35%,transparent);border-top-color:var(--invert-text);animation:loaderSpin .8s linear infinite}
 
 #scrim{position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:1100}
 
@@ -382,6 +383,22 @@ body[data-theme="dark"] .icon-moon{display:none}
   .leaflet-control-scale{display:none}
 }
 @keyframes sheetUp{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
+
+/* Exit animations (sitewide): subtle fade/settle when menus, modals and panels close */
+.closing{animation:exitPop .16s var(--ease) forwards!important;pointer-events:none}
+.modal.closing{animation:fadeOut .18s var(--ease) forwards!important}
+.modal.closing .editor{animation:exitPop .18s var(--ease) forwards}
+.context-menu.closing,#detailPanel.closing{animation:exitSheet .2s var(--ease) forwards!important}
+#spotPage.closing,#loadingGate.closing{animation:fadeOut .18s var(--ease) forwards!important}
+#placeResults.closing{animation:exitPop .14s var(--ease) forwards!important}
+.hybrid-options.closing{animation:exitPop .16s var(--ease) forwards!important}
+.temp-pin.pin-out{animation:pinOut .18s var(--ease) forwards}
+.message{transition:opacity .18s var(--ease),transform .18s var(--ease)}
+.message.closing{animation:none!important;opacity:0;transform:translate(-50%,4px)}
+@keyframes exitPop{from{opacity:1}to{opacity:0;transform:scale(.97) translateY(3px)}}
+@keyframes exitSheet{from{opacity:1}to{opacity:0;transform:translateY(12px)}}
+@keyframes fadeOut{to{opacity:0}}
+@keyframes pinOut{to{opacity:0;transform:translateY(4px) scale(.94)}}
 
 @media (prefers-reduced-motion:reduce){
   *,*::before,*::after{animation-duration:.01ms!important;transition-duration:.01ms!important;transition-delay:0s!important}

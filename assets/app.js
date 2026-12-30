@@ -82,11 +82,48 @@ function currentTheme() { return document.body.dataset.theme || 'light'; }
 
 /* ---------- Messages / sync status ---------- */
 function message(text, ms = 3200) {
-  const el = $('#message'); el.textContent = text; el.hidden = false;
-  clearTimeout(el._h); el._h = setTimeout(() => (el.hidden = true), ms);
+  const el = $('#message');
+  const token = (el._mt = (el._mt || 0) + 1);
+  el.textContent = text; el.classList.remove('closing'); el.hidden = false;
+  clearTimeout(el._h);
+  el._h = setTimeout(() => {
+    if (el._mt !== token) return;
+    el.classList.add('closing');
+    setTimeout(() => { if (el._mt === token) { el.hidden = true; el.classList.remove('closing'); } }, 180);
+  }, ms);
+}
+function showLoadingMessage(text) {
+  const el = $('#message');
+  el._mt = (el._mt || 0) + 1;
+  clearTimeout(el._h);
+  el.classList.remove('closing');
+  el.innerHTML = `<span class="toast-spinner" aria-hidden="true"></span>${esc(text)}`;
+  el.hidden = false;
+}
+function hideLoadingMessage() {
+  const el = $('#message');
+  if (el.hidden) return;
+  const token = (el._mt = (el._mt || 0) + 1);
+  el.classList.add('closing');
+  setTimeout(() => { if (el._mt === token) { el.hidden = true; el.classList.remove('closing'); } }, 180);
 }
 function setStatus(text) { const el = $('#syncStatus'); if (el) el.textContent = text; }
-function hideLoading() { const el = $('#loadingGate'); if (el) el.hidden = true; }
+function cancelHide(el) { if (!el) return; el._hideToken = (el._hideToken || 0) + 1; el.classList.remove('closing'); }
+function animateHide(el, duration = 160) {
+  if (!el || el.hidden) return;
+  const token = (el._hideToken = (el._hideToken || 0) + 1);
+  el.classList.add('closing');
+  setTimeout(() => {
+    if (el._hideToken !== token) return;
+    el.classList.remove('closing');
+    el.hidden = true;
+  }, duration);
+}
+function toggleDropdown(el) {
+  if (!el) return;
+  if (el.hidden) { cancelHide(el); el.hidden = false; } else animateHide(el, 160);
+}
+function hideLoading() { animateHide($('#loadingGate'), 200); }
 function permissionHint(e) {
   return (e && String(e.code || '').includes('permission-denied'))
     ? ' Publish the rules from firestore.rules (Firestore Database → Rules → Publish), then reload.'
@@ -380,7 +417,7 @@ async function openSharedMap(item) {
   } catch (e) { console.error(e); }
   if (!permissions.viewSpots) { message('The map owner has turned off spot viewing for your access.'); return false; }
   const ok = await switchActiveMap({ ownerUid: item.ownerUid, ownerEmail: item.ownerEmail || 'Shared map', role, permissions });
-  if (ok) { $('#shareModal').hidden = true; message(`Opened ${item.ownerEmail || 'shared map'} (${role === 'editor' ? 'can edit' : 'view only'}).`); }
+  if (ok) { closeShare(); message(`Opened ${item.ownerEmail || 'shared map'} (${role === 'editor' ? 'can edit' : 'view only'}).`); }
   else message('Could not open that shared map — access may have been removed. Publish the new firestore.rules if this keeps happening.');
   return ok;
 }
@@ -401,10 +438,12 @@ function setPermPopupValues(perms, role) {
 function openPermPopup(target) {
   permPopupTarget = target;
   setPermPopupValues(target.permissions, target.role);
+  cancelHide($('#permModal'));
   $('#permModal').hidden = false;
   refreshIcons();
 }
-function closePermPopup() { permPopupTarget = null; const m = $('#permModal'); if (m) m.hidden = true; }
+function closePermPopup() { permPopupTarget = null; animateHide($('#permModal'), 180); }
+function closeShare() { animateHide($('#shareModal'), 180); }
 function gatherPermPopup() {
   const p = {};
   document.querySelectorAll('#permModal input[data-popup-perm]').forEach((i) => { p[i.dataset.popupPerm] = i.checked; });
@@ -503,7 +542,7 @@ function downloadBackup() {
   message('Backup downloaded. Keep it somewhere safe — “Restore backup” loads it back into Firebase.');
 }
 let pendingRestore = null;
-function closeRestore() { pendingRestore = null; $('#restoreModal').hidden = true; }
+function closeRestore() { pendingRestore = null; animateHide($('#restoreModal'), 180); }
 function applyPendingRestore() {
   if (!pendingRestore) return;
   const { cleaned, savedLists } = pendingRestore;
@@ -524,6 +563,7 @@ async function restoreBackup(file) {
     const savedLists = Array.isArray(data.lists) ? data.lists : [];
     pendingRestore = { cleaned, savedLists };
     $('#restoreText').textContent = `Restore ${cleaned.length} location(s) from this backup? This replaces the ${locations.length} location(s) currently in your map.`;
+    cancelHide($('#restoreModal'));
     $('#restoreModal').hidden = false;
   } catch (e) {
     message('Restore failed: ' + e.message);
@@ -676,6 +716,7 @@ function openDetail(id) {
       <button id="dCopy" class="plain" type="button"><i data-lucide="copy"></i>Copy coordinates</button>
     </div>
   </div>`;
+  cancelHide($('#detailPanel'));
   $('#detailPanel').hidden = false;
   refreshIcons();
   $('#btnCloseDetail').addEventListener('click', closeDetail);
@@ -687,11 +728,11 @@ function openDetail(id) {
     catch { message(`${l.lat}, ${l.lng}`); }
   });
 }
-function closeDetail() { $('#detailPanel').hidden = true; }
+function closeDetail() { animateHide($('#detailPanel'), 200); }
 
 /* ---------- Full spot page ---------- */
 function closeSpotPage() {
-  $('#spotPage').hidden = true;
+  animateHide($('#spotPage'), 180);
   if (spotMapObj) { spotMapObj.remove(); spotMapObj = null; }
 }
 function openSpotPage(id) {
@@ -717,6 +758,7 @@ function openSpotPage(id) {
       <button id="sCopy" class="plain" type="button"><i data-lucide="copy"></i>Copy coordinates</button>
     </div>
   </div>`;
+  cancelHide($('#spotPage'));
   $('#spotPage').hidden = false;
   $('#spotPage').scrollTop = 0;
   refreshIcons();
@@ -826,11 +868,12 @@ function openEditor(loc = null, coords = null) {
     delBtn.classList.toggle('danger', allowed);
     delBtn.classList.toggle('plain', !allowed);
   }
+  cancelHide($('#editorModal'));
   $('#editorModal').hidden = false;
   refreshIcons();
   setTimeout(() => $('#fName').focus(), 50);
 }
-function closeEditor() { $('#editorModal').hidden = true; }
+function closeEditor() { animateHide($('#editorModal'), 180); }
 
 /* ---------- Map ----------
    Base tiles: Esri public services (no API key).
@@ -881,7 +924,7 @@ function refreshBase() {
 function syncHybridOptions() {
   const show = layerMode === 'hybrid' && hybridExpanded;
   const ho = $('#hybridOptions');
-  if (ho) ho.hidden = !show;
+  if (ho) { if (show) { cancelHide(ho); ho.hidden = false; } else animateHide(ho, 160); }
   const btn = document.querySelector('[data-layer="hybrid"]');
   if (btn) {
     btn.classList.toggle('hybrid-collapsed', layerMode === 'hybrid' && !hybridExpanded);
@@ -920,8 +963,26 @@ function applyPickSnapshot() {
 }
 
 /* ---------- Context menu (right-click / long-press) ---------- */
+function fadePinOut(marker) {
+  if (!marker || !map) return;
+  let badge = null;
+  try { badge = marker.getElement()?.querySelector('.temp-pin'); } catch {}
+  if (!badge) { map.removeLayer(marker); return; }
+  badge.classList.add('pin-out');
+  setTimeout(() => { try { map.removeLayer(marker); } catch {} }, 180);
+}
 function removeTempPin() {
-  if (tempPinMarker && map) { map.removeLayer(tempPinMarker); tempPinMarker = null; }
+  if (!tempPinMarker) return;
+  const marker = tempPinMarker;
+  tempPinMarker = null;
+  fadePinOut(marker);
+}
+function removeCoordMarker(animated = false) {
+  if (!coordMarker) return;
+  const marker = coordMarker;
+  coordMarker = null;
+  if (animated) fadePinOut(marker);
+  else if (map) map.removeLayer(marker);
 }
 function showTempPin(latlng) {
   removeTempPin();
@@ -948,8 +1009,9 @@ function openContextMenu(latlng, clientX, clientY, options = {}) {
   if (removeBtn) removeBtn.hidden = !fromCoordMarker;
   const menu = $('#contextMenu');
   $('#ctxCoords').textContent = `${latlng.lat.toFixed(4)}, ${latlng.lng.toFixed(4)}`;
-  $('#settingsMenu').hidden = true;
-  $('#layerMenu').hidden = true;
+  animateHide($('#settingsMenu'));
+  animateHide($('#layerMenu'));
+  cancelHide(menu);
   menu.hidden = false;
   refreshIcons();
   menu.style.animation = 'none'; void menu.offsetWidth; menu.style.animation = '';
@@ -964,8 +1026,7 @@ function openContextMenu(latlng, clientX, clientY, options = {}) {
 function closeContextMenu() {
   removeTempPin();
   contextPersistent = false;
-  const m = $('#contextMenu');
-  if (m) { m.hidden = true; m.style.maxHeight = ''; setContextSheetCollapsed(false); }
+  animateHide($('#contextMenu'), window.innerWidth <= 820 ? 200 : 160);
 }
 async function copyContextCoords() {
   if (!contextLatLng) return;
@@ -1032,7 +1093,9 @@ function formatDistance(km) {
 }
 function locateMe() {
   if (!navigator.geolocation) return message('Location is not available on this device.');
+  showLoadingMessage('Finding your location…');
   navigator.geolocation.getCurrentPosition((p) => {
+    hideLoadingMessage();
     const { latitude: lat, longitude: lng } = p.coords;
     userLocation = { lat, lng };
     if (userMarker) map.removeLayer(userMarker);
@@ -1067,8 +1130,8 @@ function parseCoordinates(raw) {
 }
 function goToCoordinates(c) {
   if (!c || !map) return;
-  $('#placeResults').hidden = true;
-  if (coordMarker) { map.removeLayer(coordMarker); coordMarker = null; }
+  animateHide($('#placeResults'), 140);
+  removeCoordMarker(false);
   coordMarker = L.marker([c.lat, c.lng], {
     icon: L.divIcon({ className: 'pin-wrap', html: `<div class="map-pin">${plainPinHTML('#b42318')}</div>`, iconSize: [30, 34], iconAnchor: [15, 32] }),
   }).addTo(map);
@@ -1093,7 +1156,7 @@ function goToCoordinates(c) {
 async function placeSearch(q) {
   const box = $('#placeResults');
   q = q.trim();
-  if (q.length < 3) { box.hidden = true; return; }
+  if (q.length < 3) { animateHide(box, 140); return; }
   const coords = parseCoordinates(q);
   const savedAll = locations.filter((l) => (l.name + ' ' + l.category + ' ' + (l.tags || []).join(' ')).toLowerCase().includes(q.toLowerCase()));
   let remote = [];
@@ -1105,7 +1168,7 @@ async function placeSearch(q) {
       if (res.ok) remote = await res.json();
     } catch {}
   }
-  if (!coords && !remote.length && !savedAll.length) { box.innerHTML = `<button disabled>No results for “${esc(q)}”</button>`; box.hidden = false; return; }
+  if (!coords && !remote.length && !savedAll.length) { box.innerHTML = `<button disabled>No results for “${esc(q)}”</button>`; cancelHide(box); box.hidden = false; return; }
   const coordsHtml = coords ? `<div class="lbl">Coordinates</div><button data-coords="${coords.lat},${coords.lng}">Go to coordinates<small>${coords.lat.toFixed(6)}, ${coords.lng.toFixed(6)}</small></button>` : '';
   const here = coords ? null : await userLocationIfPermitted();
   let resultsHtml = '';
@@ -1123,18 +1186,19 @@ async function placeSearch(q) {
       (remote.length ? '<div class="lbl">Places</div>' + remote.map((r, i) => `<button data-remote="${i}">${esc(r.display_name.split(',')[0])}<small>${esc(r.display_name)}</small></button>`).join('') : '');
   }
   box.innerHTML = coordsHtml + resultsHtml;
+  cancelHide(box);
   box.hidden = false;
   box.querySelectorAll('[data-coords]').forEach((b) => b.addEventListener('click', () => {
     const [lat, lng] = b.dataset.coords.split(',').map(Number);
     goToCoordinates({ lat, lng });
   }));
   box.querySelectorAll('[data-save]').forEach((b) => b.addEventListener('click', () => {
-    box.hidden = true;
+    animateHide(box, 140);
     const l = locations.find((x) => x.id === b.dataset.save);
     if (l && map) { map.flyTo([l.lat, l.lng], 15); openDetail(l.id); }
   }));
   box.querySelectorAll('[data-remote]').forEach((b) => b.addEventListener('click', () => {
-    const r = remote[+b.dataset.remote]; box.hidden = true;
+    const r = remote[+b.dataset.remote]; animateHide(box, 140);
     if (r && map) map.flyTo([+r.lat, +r.lon], 14, { duration: 1 });
   }));
 }
@@ -1210,9 +1274,10 @@ function openLegal(key) {
   if (!doc) return;
   $('#legalTitle').textContent = doc.title;
   $('#legalBody').innerHTML = doc.html;
+  cancelHide($('#legalModal'));
   $('#legalModal').hidden = false;
 }
-function closeLegal() { $('#legalModal').hidden = true; }
+function closeLegal() { animateHide($('#legalModal'), 180); }
 
 /* ---------- Firebase auth ---------- */
 function friendlyAuthError(e) {
@@ -1266,12 +1331,12 @@ function wireUI() {
     applyTheme(currentTheme() === 'dark' ? 'light' : 'dark');
   });
   $('#btnSettings').addEventListener('click', () => {
-    $('#layerMenu').hidden = true;
-    $('#settingsMenu').hidden = !$('#settingsMenu').hidden;
+    animateHide($('#layerMenu'));
+    toggleDropdown($('#settingsMenu'));
   });
   $('#btnLayers').addEventListener('click', () => {
-    $('#settingsMenu').hidden = true;
-    $('#layerMenu').hidden = !$('#layerMenu').hidden;
+    animateHide($('#settingsMenu'));
+    toggleDropdown($('#layerMenu'));
   });
   document.querySelectorAll('.layer-opt').forEach((b) => b.addEventListener('click', () => {
     if (b.dataset.layer === 'hybrid' && layerMode === 'hybrid') {
@@ -1281,7 +1346,7 @@ function wireUI() {
     }
     if (b.dataset.layer === 'hybrid') hybridExpanded = true;
     setLayerMode(b.dataset.layer);
-    if (b.dataset.layer !== 'hybrid') $('#layerMenu').hidden = true; // keep open for Hybrid so its toggles are reachable
+    if (b.dataset.layer !== 'hybrid') animateHide($('#layerMenu')); // keep open for Hybrid so its toggles are reachable
   }));
   $('#optRoads').checked = hybridOptions.roads;
   $('#optPlaces').checked = hybridOptions.places;
@@ -1309,7 +1374,7 @@ function wireUI() {
   $('#ctxCopy').addEventListener('click', async () => { await copyContextCoords(); closeContextMenu(); });
   $('#ctxCopyHead').addEventListener('click', async () => { await copyContextCoords(); });
   $('#ctxRemoveMarker').addEventListener('click', () => {
-    if (coordMarker && map) { map.removeLayer(coordMarker); coordMarker = null; }
+    removeCoordMarker(true);
     contextForCoordMarker = false;
     closeContextMenu();
     message('Temporary marker removed.');
@@ -1422,21 +1487,22 @@ function wireUI() {
     goToCoordinates(coords);
   });
   document.addEventListener('click', (e) => {
-    if (!e.target.closest('.place-search')) $('#placeResults').hidden = true;
-    if (!e.target.closest('.menu-anchor')) { $('#settingsMenu').hidden = true; $('#layerMenu').hidden = true; }
+    if (!e.target.closest('.place-search')) animateHide($('#placeResults'), 140);
+    if (!e.target.closest('.menu-anchor')) { animateHide($('#settingsMenu')); animateHide($('#layerMenu')); }
     if (!e.target.closest('#contextMenu') && !contextPersistent) closeContextMenu(); // persistent mobile sheet: Leaflet tap (map click) dismisses it, drags don't
   });
 
   $('#btnShare').addEventListener('click', () => {
-    $('#settingsMenu').hidden = true;
+    animateHide($('#settingsMenu'));
+    cancelHide($('#shareModal'));
     $('#shareModal').hidden = false;
     renderSharePanel();
   });
   document.querySelectorAll('[data-legal]').forEach((b) => b.addEventListener('click', () => openLegal(b.dataset.legal)));
   $('#btnCloseLegal').addEventListener('click', closeLegal);
   $('#legalModal').addEventListener('click', (e) => { if (e.target.id === 'legalModal') closeLegal(); });
-  $('#btnCloseShare').addEventListener('click', () => { $('#shareModal').hidden = true; });
-  $('#shareModal').addEventListener('click', (e) => { if (e.target.id === 'shareModal') $('#shareModal').hidden = true; });
+  $('#btnCloseShare').addEventListener('click', closeShare);
+  $('#shareModal').addEventListener('click', (e) => { if (e.target.id === 'shareModal') closeShare(); });
   $('#btnMyMap').addEventListener('click', async () => { if (activeMap) { await switchActiveMap(null); message('Back to your map.'); } });
   function syncShareFormPerms() { shareDraftPerms = defaultSharePerms(shareFormRole); }
   $('#btnSharePerms').addEventListener('click', () => openPermPopup({ mode: 'new', role: shareFormRole, permissions: shareDraftPerms || defaultSharePerms(shareFormRole) }));
@@ -1547,7 +1613,7 @@ function wireUI() {
   });
 
   $('#btnSync').addEventListener('click', async () => {
-    $('#settingsMenu').hidden = true;
+    animateHide($('#settingsMenu'));
     const ok = await loadCloud(true); // bypass the local cache and re-read
     if (ok) { selectedId = null; closeDetail(); renderAll(); message('Synced from Firebase.'); }
   });
@@ -1562,8 +1628,8 @@ function wireUI() {
 
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
-    closeEditor(); closeSpotPage(); closeRestore(); closePermPopup(); closeLegal(); $('#shareModal').hidden = true; closeDetail(); setPickMode(false); closeContextMenu(); closeSidebarMobile();
-    $('#placeResults').hidden = true; $('#settingsMenu').hidden = true; $('#layerMenu').hidden = true;
+    closeEditor(); closeSpotPage(); closeRestore(); closePermPopup(); closeLegal(); closeShare(); closeDetail(); setPickMode(false); closeContextMenu(); closeSidebarMobile();
+    animateHide($('#placeResults'), 140); animateHide($('#settingsMenu')); animateHide($('#layerMenu'));
   });
 
   $('#btnGoogle').addEventListener('click', async () => {
@@ -1606,7 +1672,7 @@ function wireUI() {
   // session goes straight to the app with no sign-in button flash.
   setTimeout(() => { // failsafe: never trap the user on the loader
     const el = $('#loadingGate');
-    if (el && !el.hidden) { el.hidden = true; $('#authGate').hidden = false; }
+    if (el && !el.hidden) { animateHide(el, 200); $('#authGate').hidden = false; }
   }, 10000);
   try {
     await initFirebase();
