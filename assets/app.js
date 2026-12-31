@@ -651,7 +651,10 @@ function renderMarkers() {
       }),
     }).addTo(map);
     m.bindTooltip(esc(l.name), { direction: 'top', offset: [0, -32], opacity: 1, className: 'pin-tip' });
-    m.on('click', () => openDetail(l.id));
+    m.on('click', (e) => {
+      if (e.originalEvent) e.originalEvent.stopPropagation();
+      openDetail(l.id);
+    });
     markers[l.id] = m;
   });
   refreshIcons();
@@ -696,6 +699,8 @@ function renderAll() { renderLists(); renderList(); renderMarkers(); }
 
 /* ---------- Detail ---------- */
 function openDetail(id) {
+  closeContextMenu();
+  removeCoordMarker(false);
   const l = locations.find((x) => x.id === id);
   if (!l) return;
   selectedId = id; renderListActive();
@@ -720,6 +725,7 @@ function openDetail(id) {
   $('#detailPanel').hidden = false;
   refreshIcons();
   $('#btnCloseDetail').addEventListener('click', closeDetail);
+  setupDetailSheetHandle();
   $('#dView').addEventListener('click', () => openSpotPage(l.id));
   const dEdit = $('#dEdit');
   if (dEdit) dEdit.addEventListener('click', () => openEditor(l));
@@ -728,7 +734,42 @@ function openDetail(id) {
     catch { message(`${l.lat}, ${l.lng}`); }
   });
 }
-function closeDetail() { animateHide($('#detailPanel'), 200); }
+function setDetailSheetCollapsed(collapsed) {
+  const panel = $('#detailPanel');
+  if (panel) panel.classList.toggle('sheet-collapsed', collapsed);
+  const handle = $('#detailHandle');
+  if (handle) handle.setAttribute('aria-expanded', String(!collapsed));
+}
+function setupDetailSheetHandle() {
+  if (window.innerWidth > 820) return;
+  const handle = $('#detailHandle'), panel = $('#detailPanel');
+  if (!handle || !panel) return;
+  let drag = null;
+  handle.onpointerdown = (e) => {
+    drag = { y: e.clientY, h: panel.getBoundingClientRect().height, full: panel.scrollHeight, moved: false, collapsed: panel.classList.contains('sheet-collapsed') };
+    handle.setPointerCapture(e.pointerId);
+  };
+  handle.onpointermove = (e) => {
+    if (!drag) return;
+    const dy = e.clientY - drag.y;
+    if (Math.abs(dy) > 4) drag.moved = true;
+    panel.style.transition = 'none';
+    const maxH = Math.min(window.innerHeight * .86, Math.max(drag.full, 92));
+    panel.style.maxHeight = Math.round(Math.min(maxH, Math.max(92, drag.h - dy))) + 'px';
+  };
+  const end = (e) => {
+    if (!drag) return;
+    const dy = e.clientY - drag.y, moved = drag.moved, collapsed = drag.collapsed;
+    drag = null; panel.style.transition = ''; panel.style.maxHeight = '';
+    if (!moved) { setDetailSheetCollapsed(!collapsed); return; }
+    if (dy < -35) setDetailSheetCollapsed(false);
+    else if (dy > 35) setDetailSheetCollapsed(true);
+    else setDetailSheetCollapsed(collapsed);
+  };
+  handle.onpointerup = end;
+  handle.onpointercancel = end;
+}
+function closeDetail() { setDetailSheetCollapsed(false); animateHide($('#detailPanel'), 200); }
 
 /* ---------- Full spot page ---------- */
 function closeSpotPage() {
@@ -1171,6 +1212,7 @@ function initMap() {
   map.on('click', (e) => {
     if (Date.now() - lpFiredAt < 1200) return; // tap released after a long-press
     closeContextMenu();
+    closeDetail();
     if (pickMode) {
       setPickMode(false);
       openEditor(null, { lat: e.latlng.lat, lng: e.latlng.lng });
@@ -1179,6 +1221,7 @@ function initMap() {
   });
   map.on('contextmenu', (e) => {
     if (Date.now() - lpFiredAt < 900) return; // long-press already opened it
+    closeDetail();
     openContextMenu(e.latlng, e.originalEvent.clientX, e.originalEvent.clientY);
   });
   map.on('movestart', () => { if (!contextPersistent) closeContextMenu(); });
@@ -1277,6 +1320,7 @@ function openContextMenu(latlng, clientX, clientY, options = {}) {
   if (options && options.tempPin) showTempPin(latlng); else removeTempPin();
   const removeBtn = $('#ctxRemoveMarker');
   if (removeBtn) removeBtn.hidden = !fromCoordMarker;
+  closeDetail();
   const menu = $('#contextMenu');
   $('#ctxCoords').textContent = `${latlng.lat.toFixed(4)}, ${latlng.lng.toFixed(4)}`;
   animateHide($('#settingsMenu'));
