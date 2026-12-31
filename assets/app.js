@@ -735,6 +735,47 @@ function closeSpotPage() {
   animateHide($('#spotPage'), 180);
   if (spotMapObj) { spotMapObj.remove(); spotMapObj = null; }
 }
+// Minor description formatting: **bold**, *italic*, __underline__, [link](url),
+// "- " bullet lists, "1. " numbered lists, "# " headings. Input is escaped first;
+// only http(s)/mailto links are made clickable.
+function formatDescription(text) {
+  text = String(text || '').replace(/^[-*]\.\s+/gm, '- ').replace(/^(\d+)\.\.\s+/gm, '$1. ');
+  const inline = (raw) => esc(raw)
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+|mailto:[^\s)]+)\)/g, (m, label, url) => `<a href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`)
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/__([^_]+)__/g, '<u>$1</u>')
+    .replace(/\*([^*\n]+)\*/g, '<em>$1</em>');
+  let html = '', listType = null, para = [];
+  const closeList = () => { if (listType) { html += `</${listType}>`; listType = null; } };
+  const flushPara = () => { if (para.length) { html += `<p>${para.map(inline).join('<br>')}</p>`; para = []; } };
+  for (const line of String(text || '').replace(/\r\n/g, '\n').split('\n')) {
+    const heading = line.match(/^(#{1,3})\s+(.*)$/);
+    const bullet = line.match(/^[-*]\s+(.*)$/);
+    const numbered = line.match(/^\d+[.)]\s+(.*)$/);
+    if (heading) {
+      flushPara(); closeList();
+      const level = 3 + heading[1].length;
+      html += `<h${level}>${inline(heading[2].trim())}</h${level}>`;
+    } else if (bullet || numbered) {
+      flushPara();
+      const type = bullet ? 'ul' : 'ol';
+      if (listType !== type) { closeList(); html += `<${type}>`; listType = type; }
+      html += `<li>${inline((bullet || numbered)[1])}</li>`;
+    } else if (!line.trim()) {
+      flushPara(); closeList();
+    } else {
+      closeList();
+      para.push(line);
+    }
+  }
+  flushPara(); closeList();
+  return html;
+}
+// Backward repair for old rich-text exports that accidentally serialized bullets
+// as "-. text" (or numbered items as "1.. text").
+function normalizeDescriptionText(text) {
+  return String(text || '').replace(/^[-*]\.\s+/gm, '- ').replace(/^(\d+)\.\.\s+/gm, '$1. ');
+}
 function openSpotPage(id) {
   const l = locations.find((x) => x.id === id);
   if (!l) return;
@@ -751,7 +792,7 @@ function openSpotPage(id) {
     <div id="spotMap" class="spot-map"></div>
     <dl>${rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>
     <h3 class="spot-desc-head">Description</h3>
-    ${!descVisibleActive() ? '<p class="spot-empty muted">Description hidden by the map owner.</p>' : (l.description ? `<p class="spot-desc">${esc(l.description)}</p>` : '<p class="spot-empty muted">No description yet.</p>')}
+    ${!descVisibleActive() ? '<p class="spot-empty muted">Description hidden by the map owner.</p>' : (l.description ? `<div class="spot-desc md-body">${formatDescription(normalizeDescriptionText(l.description))}</div>` : '<p class="spot-empty muted">No description yet.</p>')}
     <div class="spot-actions">
       ${canEditActive() ? '<button id="sEdit" class="plain" type="button"><i data-lucide="pencil"></i>Edit</button>' : ''}
       <a class="plain" target="_blank" rel="noopener" href="https://www.google.com/maps/dir/?api=1&destination=${l.lat},${l.lng}"><i data-lucide="navigation"></i>Directions</a>
@@ -827,6 +868,229 @@ function syncPickers() {
   const preview = $('#pinPreview');
   if (preview) { preview.innerHTML = pinBadgeHTML(selectedColor, selectedIcon); refreshIcons(); }
 }
+let mdUndoStack = [], mdRedoStack = [], mdPrevSnapshot = null, mdLastInputAt = 0, mdHistoryGuard = false;
+function mdIsDisabled() {
+  const el = $('#fDescription');
+  return !el || el.contentEditable === 'false';
+}
+function mdCaretOffsets() {
+  const el = $('#fDescription'), sel = window.getSelection();
+  if (!el || !sel || !sel.rangeCount || !el.contains(sel.anchorNode)) return { o: 0, e: 0 };
+  const range = sel.getRangeAt(0);
+  const cloneTo = (node, off) => { const r = range.cloneRange(); r.selectNodeContents(el); r.setEnd(node, off); return r.toString().length; };
+  return { o: cloneTo(range.startContainer, range.startOffset), e: cloneTo(range.endContainer, range.endOffset) };
+}
+function mdSetCaret(o, e) {
+  const el = $('#fDescription');
+  if (!el) return;
+  const pos = (target) => {
+    let remaining = target, node = null, off = 0;
+    const walk = (n) => {
+      if (node) return;
+      if (n.nodeType === 3) {
+        if (remaining <= n.nodeValue.length) { node = n; off = remaining; }
+        else remaining -= n.nodeValue.length;
+      } else for (const child of n.childNodes) { walk(child); if (node) return; }
+    };
+    walk(el);
+    return { node: node || el, off: node ? off : 0 };
+  };
+  const a = pos(o), b = pos(e);
+  const range = document.createRange();
+  try { range.setStart(a.node, a.off); range.setEnd(b.node, b.off); } catch { range.selectNodeContents(el); range.collapse(true); }
+  const sel = window.getSelection();
+  sel.removeAllRanges();
+  sel.addRange(range);
+}
+function mdSnapshot() {
+  const el = $('#fDescription');
+  if (!el) return null;
+  const { o, e } = mdCaretOffsets();
+  return { html: el.innerHTML, o, e };
+}
+function mdRestore(s) {
+  const el = $('#fDescription');
+  if (!el || !s) return;
+  el.innerHTML = s.html;
+  mdSetCaret(s.o || 0, s.e || 0);
+}
+function formatDescriptionToHtml(text) {
+  // Markdown-only input, converted into safe rich-text HTML for the editor.
+  const escapedInline = (raw) => esc(raw)
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+|mailto:[^\s)]+)\)/g, (m, label, url) => `<a href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`)
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/__([^_]+)__/g, '<u>$1</u>')
+    .replace(/\*([^*\n]+)\*/g, '<em>$1</em>');
+  let html = '', listType = null, para = [];
+  const closeList = () => { if (listType) { html += `</${listType}>`; listType = null; } };
+  const flushPara = () => { if (para.length) { html += `<p>${para.map(escapedInline).join('<br>')}</p>`; para = []; } };
+  for (const line of String(text || '').replace(/\r\n/g, '\n').split('\n')) {
+    const heading = line.match(/^(#{1,3})\s+(.*)$/), bullet = line.match(/^[-*]\s+(.*)$/), numbered = line.match(/^\d+[.)]\s+(.*)$/);
+    if (heading) { flushPara(); closeList(); html += `<h${3 + heading[1].length}>${escapedInline(heading[2].trim())}</h${3 + heading[1].length}>`; }
+    else if (bullet || numbered) { flushPara(); const type = bullet ? 'ul' : 'ol'; if (listType !== type) { closeList(); html += `<${type}>`; listType = type; } html += `<li>${escapedInline((bullet || numbered)[1])}</li>`; }
+    else if (!line.trim()) { flushPara(); closeList(); }
+    else { closeList(); para.push(line); }
+  }
+  flushPara(); closeList();
+  return html;
+}
+function serializeDescription() {
+  const root = $('#fDescription');
+  if (!root) return '';
+  const conv = (node) => {
+    if (node.nodeType === 3) return node.nodeValue;
+    if (node.nodeType !== 1) return '';
+    const tag = node.tagName.toLowerCase();
+    const inner = [...node.childNodes].map(conv).join('');
+    if (tag === 'br') return '\n';
+    if (tag === 'strong' || tag === 'b') return inner.trim() ? `**${inner}**` : inner;
+    if (tag === 'em' || tag === 'i') return inner.trim() ? `*${inner}*` : inner;
+    if (tag === 'u') return inner.trim() ? `__${inner}__` : inner;
+    if (tag === 'a') {
+      const href = node.getAttribute('href') || '';
+      return /^(https?:\/\/|mailto:)/i.test(href) ? `[${inner}](${href})` : inner;
+    }
+    return inner;
+  };
+  const parts = [];
+  root.childNodes.forEach((ch) => {
+    if (ch.nodeType === 3) { if (ch.nodeValue.trim()) parts.push(ch.nodeValue.trim()); return; }
+    if (ch.nodeType !== 1) return;
+    const tag = ch.tagName.toLowerCase();
+    if (tag === 'ul' || tag === 'ol') {
+      const items = [...ch.querySelectorAll(':scope > li')].map((li, idx) => {
+        const prefix = tag === 'ul' ? '- ' : (idx + 1) + '. ';
+        return prefix + conv(li).trim();
+      });
+      if (items.length) parts.push(items.join('\n'));
+    } else if (tag === 'h4' || tag === 'h5' || tag === 'h6') {
+      parts.push(`${'#'.repeat(+tag[1] - 3)} ${conv(ch).trim()}`);
+    } else {
+      const t = conv(ch).trim();
+      if (t) parts.push(t);
+    }
+  });
+  return parts.join('\n\n').replace(/\n{3,}/g, '\n\n');
+}
+function updateMdHistoryButtons() {
+  const dis = mdIsDisabled();
+  const undo = $('#btnMdUndo'), redo = $('#btnMdRedo');
+  if (undo) undo.disabled = dis || !mdUndoStack.length;
+  if (redo) redo.disabled = dis || !mdRedoStack.length;
+  document.querySelectorAll('.md-toolbar button[data-md]').forEach((b) => { b.disabled = dis; });
+}
+function mdUndo() {
+  const ta = $('#fDescription');
+  if (!ta || mdIsDisabled() || !mdUndoStack.length) return;
+  mdRedoStack.push(mdSnapshot());
+  const s = mdUndoStack.pop();
+  mdHistoryGuard = true;
+  mdRestore(s);
+  mdPrevSnapshot = mdSnapshot();
+  mdHistoryGuard = false;
+  updateMdHistoryButtons();
+  ta.focus();
+}
+function mdRedo() {
+  const ta = $('#fDescription');
+  if (!ta || mdIsDisabled() || !mdRedoStack.length) return;
+  mdUndoStack.push(mdSnapshot());
+  const s = mdRedoStack.pop();
+  mdHistoryGuard = true;
+  mdRestore(s);
+  mdPrevSnapshot = mdSnapshot();
+  mdHistoryGuard = false;
+  updateMdHistoryButtons();
+  ta.focus();
+}
+let linkSelection = null;
+function closeLinkPopup() { linkSelection = null; animateHide($('#linkModal'), 180); }
+function openLinkPopup() {
+  const ta = $('#fDescription');
+  if (!ta || mdIsDisabled()) return;
+  const sel = window.getSelection();
+  linkSelection = (sel && sel.rangeCount && ta.contains(sel.anchorNode)) ? sel.getRangeAt(0).cloneRange() : null;
+  const selected = linkSelection ? linkSelection.toString().trim() : '';
+  $('#linkText').value = selected;
+  $('#linkUrl').value = '';
+  $('#btnRemoveLink').hidden = true;
+  if (linkSelection) {
+    let node = linkSelection.commonAncestorContainer;
+    if (node.nodeType === 3) node = node.parentElement;
+    const existing = node && node.closest ? node.closest('a') : null;
+    if (existing && ta.contains(existing)) {
+      $('#linkText').value = existing.textContent;
+      $('#linkUrl').value = existing.getAttribute('href') || '';
+      $('#btnRemoveLink').hidden = false;
+    }
+  }
+  cancelHide($('#linkModal'));
+  $('#linkModal').hidden = false;
+  $('#linkModal').style.zIndex = '2200';
+  setTimeout(() => $('#linkText').focus(), 50);
+}
+function applyDescriptionFormat(action) {
+  const ta = $('#fDescription');
+  if (!ta || mdIsDisabled()) return;
+  const sel = window.getSelection();
+  if (!sel || !sel.rangeCount || !ta.contains(sel.anchorNode)) return;
+  mdUndoStack.push(mdSnapshot());
+  if (mdUndoStack.length > 100) mdUndoStack.shift();
+  mdRedoStack = [];
+  if (action === 'bold') document.execCommand('bold');
+  else if (action === 'italic') document.execCommand('italic');
+  else if (action === 'underline') document.execCommand('underline');
+  else if (action === 'link') { openLinkPopup(); return; }
+  else if (action === 'heading') {
+    const range = sel.getRangeAt(0);
+    const selectedText = sel.toString().trim();
+    if (selectedText) {
+      // Selection only: exact highlighted text stays in the exact heading span.
+      let ancestor = range.commonAncestorContainer.nodeType === 1 ? range.commonAncestorContainer : range.commonAncestorContainer.parentElement;
+      const inSpan = ancestor && ancestor.closest ? ancestor.closest('[data-heading-level]') : null;
+      if (inSpan) {
+        const level = +inSpan.dataset.headingLevel;
+        if (level < 6) {
+          // Re-tag with the next heading level while preserving the exact selected text.
+          const nextTag = level === 4 ? 'h5' : 'h6';
+          const next = document.createElement(nextTag);
+          next.setAttribute('data-heading-level', String(level + 1));
+          next.innerHTML = inSpan.innerHTML;
+          inSpan.replaceWith(next);
+          sel.removeAllRanges();
+          const post = document.createRange(); post.selectNodeContents(next); sel.addRange(post);
+        } else {
+          const plain = document.createElement('span');
+          plain.innerHTML = inSpan.innerHTML;
+          inSpan.replaceWith(plain);
+          sel.removeAllRanges();
+          const post = document.createRange(); post.selectNodeContents(plain); sel.addRange(post);
+        }
+      } else {
+        const clone = range.cloneRange();
+        const frag = clone.extractContents();
+        const wrap = document.createElement('h4');
+        wrap.setAttribute('data-heading-level', '4');
+        wrap.appendChild(frag);
+        clone.insertNode(wrap);
+        sel.removeAllRanges();
+        const post = document.createRange(); post.selectNodeContents(wrap); sel.addRange(post);
+      }
+    } else {
+      // No selection: toggle/cycle the current block in place.
+      const nodeAt = range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement;
+      const block = nodeAt && nodeAt.closest ? nodeAt.closest('h3,h4,h5,h6,p,div') : null;
+      const tag = block ? block.tagName : 'P';
+      const next = tag === 'H3' ? 'h4' : tag === 'H4' ? 'h5' : tag === 'H5' ? 'h6' : tag === 'H6' ? 'p' : 'h3';
+      document.execCommand('formatBlock', false, next);
+    }
+  } else if (action === 'bullet') document.execCommand('insertUnorderedList');
+  else if (action === 'numbered') document.execCommand('insertOrderedList');
+  mdPrevSnapshot = mdSnapshot();
+  mdLastInputAt = Date.now();
+  updateMdHistoryButtons();
+  ta.focus();
+}
 function openEditor(loc = null, coords = null) {
   if (loc) {
     if (!canEditInfoActive() && !canEditDescActive()) return message('The map owner hasn’t given you permission to edit this spot.');
@@ -843,12 +1107,16 @@ function openEditor(loc = null, coords = null) {
   $('#fAccess').value = loc ? (loc.access || 'Unknown') : 'Unknown';
   $('#fRisk').value = loc ? (loc.risk || 'Low') : 'Low';
   $('#fTags').value = loc ? (loc.tags || []).join(', ') : '';
-  $('#fDescription').value = loc ? (loc.description || '') : '';
+  const md = $('#fDescription');
+  md.innerHTML = formatDescriptionToHtml(normalizeDescriptionText(loc ? (loc.description || '') : ''));
+  md.setAttribute('contenteditable', 'true');
   const p = CATEGORIES[$('#fCategory').value] || {};
   selectedColor = (loc && loc.color) || p.color || COLORS[0];
   selectedIcon = loc ? pinIcon(loc) : (p.icon || 'map-pin');
   syncPickers();
   buildListCheckboxes(loc ? (loc.lists || []) : []);
+  mdUndoStack = []; mdRedoStack = []; mdLastInputAt = 0;
+  mdPrevSnapshot = mdSnapshot();
   // Granular editor permissions: info fields vs description are gated separately.
   const infoEnabled = loc ? canEditInfoActive() : canAddActive();
   const descEnabled = loc ? canEditDescActive() : (canAddActive() && canEditDescActive());
@@ -858,8 +1126,9 @@ function openEditor(loc = null, coords = null) {
   document.querySelectorAll('.swatch[data-color], .sym').forEach((b) => { b.disabled = !infoEnabled; });
   const customInput = $('#customColor');
   if (customInput) customInput.disabled = !infoEnabled;
-  $('#fDescription').disabled = !descEnabled;
-  if (loc && !descVisibleActive()) $('#fDescription').value = '';
+  md.setAttribute('contenteditable', descEnabled ? 'true' : 'false');
+  mdPrevSnapshot = mdSnapshot();
+  updateMdHistoryButtons();
   const delBtn = $('#btnDeleteInEditor');
   delBtn.hidden = !loc;
   if (loc) {
@@ -946,7 +1215,7 @@ function setPickMode(on) {
 function serializeEditor() {
   return {
     id: $('#fId').value, name: $('#fName').value, category: $('#fCategory').value, status: $('#fStatus').value,
-    access: $('#fAccess').value, risk: $('#fRisk').value, tags: $('#fTags').value, description: $('#fDescription').value,
+    access: $('#fAccess').value, risk: $('#fRisk').value, tags: $('#fTags').value, description: normalizeDescriptionText(serializeDescription()),
     color: selectedColor, symbol: selectedIcon,
     lists: [...document.querySelectorAll('input[name="listCheck"]:checked')].map((i) => i.value),
   };
@@ -956,7 +1225,8 @@ function applyPickSnapshot() {
   if (!s) return;
   $('#fId').value = s.id || ''; $('#fName').value = s.name || ''; $('#fCategory').value = s.category;
   $('#fStatus').value = s.status; $('#fAccess').value = s.access; $('#fRisk').value = s.risk;
-  $('#fTags').value = s.tags || ''; $('#fDescription').value = s.description || '';
+  $('#fTags').value = s.tags || '';
+  $('#fDescription').innerHTML = formatDescriptionToHtml(normalizeDescriptionText(s.description || ''));
   selectedColor = s.color; selectedIcon = PIN_ICONS.includes(s.symbol) ? s.symbol : selectedIcon;
   syncPickers(); buildListCheckboxes(s.lists || []);
   $('#btnDeleteInEditor').hidden = !s.id;
@@ -1354,6 +1624,31 @@ function wireUI() {
   $('#optPlaces').addEventListener('change', (e) => { hybridOptions.places = e.target.checked; saveHybridOptions(); if (layerMode === 'hybrid') refreshBase(); });
   $('#btnZoomIn').addEventListener('click', () => map && map.zoomIn());
   $('#btnZoomOut').addEventListener('click', () => map && map.zoomOut());
+  document.querySelectorAll('.md-toolbar').forEach((tb) => {
+    tb.addEventListener('mousedown', (e) => { if (e.target.closest('button')) e.preventDefault(); }); // keep the textarea selection
+    tb.querySelectorAll('button[data-md]').forEach((b) => b.addEventListener('click', () => applyDescriptionFormat(b.dataset.md)));
+  });
+  $('#btnMdUndo').addEventListener('click', mdUndo);
+  $('#btnMdRedo').addEventListener('click', mdRedo);
+  const mdTa = $('#fDescription');
+  mdTa.addEventListener('input', () => {
+    if (mdHistoryGuard) return;
+    const now = Date.now();
+    if (now - mdLastInputAt > 800 && mdPrevSnapshot) {
+      mdUndoStack.push(mdPrevSnapshot);
+      if (mdUndoStack.length > 100) mdUndoStack.shift();
+      mdRedoStack = [];
+    }
+    mdPrevSnapshot = mdSnapshot();
+    mdLastInputAt = now;
+    updateMdHistoryButtons();
+  });
+  mdTa.addEventListener('keydown', (e) => {
+    if (!(e.ctrlKey || e.metaKey)) return;
+    const k = e.key.toLowerCase();
+    if (k === 'z' && !e.shiftKey) { e.preventDefault(); mdUndo(); }
+    else if ((k === 'z' && e.shiftKey) || k === 'y') { e.preventDefault(); mdRedo(); }
+  });
   $('#btnPickLocation').addEventListener('click', () => {
     pickSnapshot = serializeEditor();
     closeEditor();
@@ -1445,7 +1740,7 @@ function wireUI() {
       lat, lng, access: $('#fAccess').value, risk: $('#fRisk').value,
       tags: parseTags($('#fTags').value), lists: [...document.querySelectorAll('input[name="listCheck"]:checked')].map((i) => i.value),
       color: selectedColor, symbol: selectedIcon,
-      description: canEditDescActive() ? $('#fDescription').value : ((locations.find((x) => x.id === existingId) || {}).description || ''), updatedAt: new Date().toISOString(),
+      description: canEditDescActive() ? normalizeDescriptionText(serializeDescription()) : normalizeDescriptionText((locations.find((x) => x.id === existingId) || {}).description || ''), updatedAt: new Date().toISOString(),
     };
     const id = $('#fId').value;
     if (id) {
@@ -1612,13 +1907,51 @@ function wireUI() {
     message('Hidden from your list. The owner hasn’t removed your access — restore it below any time.');
   });
 
+  let syncInFlight = false;
+  let lastSyncAt = (() => { try { return +(localStorage.getItem('ap-last-sync') || 0); } catch { return 0; } })();
   $('#btnSync').addEventListener('click', async () => {
+    const SYNC_COOLDOWN_MS = 120000;
+    if (syncInFlight) return message('Syncing…');
+    const remaining = SYNC_COOLDOWN_MS - (Date.now() - lastSyncAt);
+    if (lastSyncAt && remaining > 0) return message(`Sync is available again in ${Math.ceil(remaining / 1000)}s.`);
+    syncInFlight = true;
+    lastSyncAt = Date.now();
+    try { localStorage.setItem('ap-last-sync', String(lastSyncAt)); } catch {}
     animateHide($('#settingsMenu'));
-    const ok = await loadCloud(true); // bypass the local cache and re-read
-    if (ok) { selectedId = null; closeDetail(); renderAll(); message('Synced from Firebase.'); }
+    try {
+      const ok = await loadCloud(true); // bypass the local cache and re-read
+      if (ok) { selectedId = null; closeDetail(); renderAll(); message('Synced from Firebase.'); }
+    } finally { syncInFlight = false; }
   });
   $('#btnExport').addEventListener('click', downloadBackup);
   $('#importFile').addEventListener('change', (e) => { if (e.target.files[0]) restoreBackup(e.target.files[0]); e.target.value = ''; });
+  $('#btnCloseLink').addEventListener('click', closeLinkPopup);
+  $('#btnCancelLink').addEventListener('click', closeLinkPopup);
+  $('#linkModal').addEventListener('click', (e) => { if (e.target.id === 'linkModal') closeLinkPopup(); });
+  $('#btnRemoveLink').addEventListener('click', () => {
+    document.execCommand('unlink', false, null);
+    closeLinkPopup();
+  });
+  $('#linkForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const text = $('#linkText').value.trim(), url = $('#linkUrl').value.trim();
+    if (!text) { $('#linkText').focus(); return; }
+    let parsed;
+    try { parsed = new URL(url, window.location.origin); } catch { $('#linkUrl').focus(); message('Enter a valid link starting with http:// or https://.'); return; }
+    if (!/^https?:$/i.test(parsed.protocol)) { $('#linkUrl').focus(); message('Only http:// and https:// links are allowed.'); return; }
+    mdUndoStack.push(mdSnapshot());
+    mdRedoStack = [];
+    const ta = $('#fDescription');
+    ta.focus();
+    if (linkSelection) {
+      const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(linkSelection);
+      document.execCommand('insertHTML', false, `<a href="${esc(parsed.href)}" target="_blank" rel="noopener noreferrer">${esc(text)}</a>`);
+    } else {
+      document.execCommand('insertHTML', false, `<a href="${esc(parsed.href)}" target="_blank" rel="noopener noreferrer">${esc(text)}</a>`);
+    }
+    mdPrevSnapshot = mdSnapshot(); mdLastInputAt = Date.now(); updateMdHistoryButtons();
+    closeLinkPopup();
+  });
   $('#btnCloseRestore').addEventListener('click', closeRestore);
   $('#btnRestoreCancel').addEventListener('click', closeRestore);
   $('#restoreModal').addEventListener('click', (e) => { if (e.target.id === 'restoreModal') closeRestore(); });
@@ -1628,7 +1961,7 @@ function wireUI() {
 
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
-    closeEditor(); closeSpotPage(); closeRestore(); closePermPopup(); closeLegal(); closeShare(); closeDetail(); setPickMode(false); closeContextMenu(); closeSidebarMobile();
+    closeEditor(); closeSpotPage(); closeRestore(); closePermPopup(); closeLinkPopup(); closeLegal(); closeShare(); closeDetail(); setPickMode(false); closeContextMenu(); closeSidebarMobile();
     animateHide($('#placeResults'), 140); animateHide($('#settingsMenu')); animateHide($('#layerMenu'));
   });
 

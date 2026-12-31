@@ -156,8 +156,11 @@ body[data-theme="dark"] .icon-moon{display:none}
    Inline style sets the pin colour; the Lucide glyph inside stays white. */
 .pin-badge{position:relative;flex:0 0 auto;width:26px;height:30px;display:inline-block}
 .pin-badge .pin-shape{position:absolute;inset:0;width:100%;height:100%;display:block;filter:drop-shadow(0 2px 2px rgba(0,0,0,.22))}
-.pin-badge .pin-glyph{position:absolute;left:50%;top:5px;transform:translateX(-50%);width:13px;height:13px;color:#fff}
-.loc-item .pin-badge{margin-top:1px}
+/* Sidebar list pins: glyph aligned on the circular head, distinct from map/spot pins. */
+.pin-badge .pin-glyph{position:absolute;left:50%;top:5px;transform:translate(-50%,0);width:13px;height:13px;color:#fff}
+.loc-item .pin-badge{margin-top:0;width:26px;height:30px}
+#locationList .loc-item .pin-glyph{top:7px!important;width:12px!important;height:12px!important;left:50%!important;transform:translate(-50%,0)!important}
+#locationList .loc-item .pin-glyph svg.lucide,#locationList .loc-item .pin-glyph{width:12px!important;height:12px!important}
 .loc-text{flex:1;min-width:0}
 .detail-pin{width:28px;height:32px}
 .detail-pin .pin-glyph{top:5px;width:14px;height:14px}
@@ -270,7 +273,31 @@ body[data-theme="dark"] .icon-moon{display:none}
 .spot-inner dt{color:var(--muted);font-weight:600}
 .spot-inner dd{margin:0;font-weight:500;overflow-wrap:anywhere}
 .spot-desc-head{font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin:26px 0 8px}
-.spot-desc{font-size:15.5px;line-height:1.75;white-space:pre-line;margin:0;overflow-wrap:anywhere}
+.spot-desc{font-size:15.5px;line-height:1.75;margin:0;overflow-wrap:anywhere}
+.md-body{white-space:normal}
+.md-body p{margin:0 0 12px}
+.md-body p:last-child{margin-bottom:0}
+.md-body h4{font-size:20px;line-height:1.3;letter-spacing:-.01em;margin:22px 0 8px}
+.md-body h4:first-child{margin-top:0}
+.md-body h5{font-size:16.5px;line-height:1.35;margin:18px 0 6px}
+.md-body h6{font-size:12.5px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin:16px 0 6px}
+.md-body ul,.md-body ol{margin:0 0 12px;padding-left:22px}
+.md-body li{margin:4px 0;padding-left:2px}
+.md-body a{color:var(--text);text-decoration:underline;text-underline-offset:2px}
+.md-toolbar{display:flex;flex-wrap:wrap;gap:6px}
+.md-toolbar button{width:32px;height:32px;display:grid;place-items:center;border-radius:var(--radius-sm);border:1px solid var(--border);background:var(--surface);color:var(--text);transition:transform .12s var(--ease),background-color .15s var(--ease),border-color .15s var(--ease)}
+.md-toolbar button:hover{border-color:var(--border-strong);background:var(--surface-2)}
+.md-toolbar button:active{transform:scale(.94)}
+.md-toolbar button:disabled{opacity:.45}
+.md-toolbar svg.lucide{width:15px;height:15px}
+#btnMdUndo,#btnMdRedo{display:none}
+.link-editor{width:min(440px,100%)}
+.link-editor .editor-actions{margin-top:16px}
+.link-editor input:invalid{border-color:var(--border)}
+.md-editor{min-height:150px;max-height:320px;overflow-y:auto;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-sm);color:var(--text);padding:10px 12px;outline:0;font-size:14px;font-weight:400;line-height:1.6;transition:border-color .18s var(--ease),background-color .25s var(--ease);overflow-wrap:anywhere}
+.md-editor:focus{border-color:var(--text)}
+.md-editor[contenteditable="false"]{opacity:.55}
+.md-editor:empty::before{content:attr(data-placeholder);color:var(--muted);pointer-events:none}
 .spot-empty{font-size:14px;margin:0}
 .spot-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:28px}
 .spot-actions .plain,.spot-actions .danger{font-size:13.5px;padding:9px 14px}
@@ -279,6 +306,9 @@ body[data-theme="dark"] .icon-moon{display:none}
 
 /* Editor */
 .modal{position:fixed;inset:0;z-index:2000;background:rgba(10,10,10,.45);backdrop-filter:blur(3px);display:grid;place-items:center;padding:16px}
+#linkModal{z-index:2200}
+#linkModal .editor{position:relative}
+#linkModal .editor-actions{position:sticky;bottom:-22px;background:var(--surface);padding-bottom:22px}
 .editor{background:var(--surface);border:1px solid var(--border);border-radius:16px;width:min(620px,100%);max-height:94dvh;overflow-y:auto;padding:22px;box-shadow:var(--shadow-md);animation:pop .2s var(--ease)}
 .editor-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:16px}
 .editor-head h2{margin:0;font-size:18px;letter-spacing:-.01em}
@@ -369,7 +399,10 @@ body[data-theme="dark"] .icon-moon{display:none}
   .map-controls{top:10px;right:10px}
   .float-btn{width:44px;height:44px}
   .layer-menu{top:0;right:calc(100% + 8px)}
-  #detailPanel{top:auto;bottom:0;left:0;right:0;width:100%;max-height:86dvh;border-radius:16px 16px 0 0;border-bottom:0;animation:sheetUp .24s var(--ease)}
+  #detailPanel{top:auto;bottom:0;left:0;right:0;width:100%;max-height:86dvh;border-radius:16px 16px 0 0;border-bottom:0;animation:sheetUp .24s var(--ease);transition:max-height .25s var(--ease);overflow:hidden}
+  #detailPanel.sheet-collapsed{max-height:110px}
+  .detail-inner .ctx-handle{margin:-8px 0 2px}
+  #btnMdUndo,#btnMdRedo{display:grid}
   .context-menu{left:0!important;right:0;top:auto!important;bottom:0;width:100%;max-height:340px;border-radius:16px 16px 0 0;border-bottom:0;padding:10px 10px calc(10px + env(safe-area-inset-bottom));animation:sheetUp .24s var(--ease);transition:max-height .25s var(--ease);overflow:hidden}
   .context-menu.sheet-collapsed{max-height:92px}
   .ctx-handle{display:flex;justify-content:center;width:100%;padding:6px 0 8px;background:none;border:0;cursor:grab;touch-action:none}
@@ -379,6 +412,9 @@ body[data-theme="dark"] .icon-moon{display:none}
   .ctx-head{font-size:14px;padding:10px}
   .context-menu .menu-item{padding:13px 12px;font-size:15px}
   .form-grid{grid-template-columns:1fr}
+  .md-toolbar button{width:38px;height:38px}
+  #fDescription{font-size:16px}
+  .md-body h4{font-size:18px}
   .hint{top:64px;font-size:12px}
   .leaflet-control-scale{display:none}
 }

@@ -10,7 +10,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
 <script>try{var t=localStorage.getItem('ap-theme');if(t!=='dark'&&t!=='light')t=window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';document.documentElement.dataset.theme=t;}catch(e){}</script>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
-<link rel="stylesheet" href="assets/style.css?v=29" />
+<link rel="stylesheet" href="assets/style.css?v=35" />
 </head>
 <body data-theme="light">
 
@@ -215,6 +215,29 @@
     </div>
   </div>
 
+  <div id="linkModal" class="modal" hidden>
+    <form id="linkForm" class="editor link-editor">
+      <div class="editor-head">
+        <h2>Add link</h2>
+        <button id="btnCloseLink" class="icon-btn" type="button" aria-label="Close" data-tip="Close"><i data-lucide="x"></i></button>
+      </div>
+      <div class="form-grid">
+        <label class="field full">Display text
+          <input id="linkText" required placeholder="Where it leads or a label" />
+        </label>
+        <label class="field full">Link
+          <input id="linkUrl" required type="url" inputmode="url" placeholder="https://example.com" />
+        </label>
+      </div>
+      <div class="editor-actions">
+        <button id="btnCancelLink" class="plain" type="button">Cancel</button>
+        <span class="spacer"></span>
+        <button id="btnRemoveLink" class="plain" type="button" hidden>Remove link</button>
+        <button class="primary" type="submit"><i data-lucide="link"></i>Insert link</button>
+      </div>
+    </form>
+  </div>
+
   <div id="restoreModal" class="modal" hidden>
     <div class="editor restore-editor">
       <div class="editor-head">
@@ -296,9 +319,21 @@
             <div id="symbolPicker" class="symbols"></div>
           </div>
         </div>
-        <label class="field full">Description
-          <textarea id="fDescription" rows="10"></textarea>
-        </label>
+        <div class="field full">
+          <span>Description</span>
+          <div class="md-toolbar" role="toolbar" aria-label="Description formatting">
+            <button type="button" id="btnMdUndo" title="Undo" aria-label="Undo" disabled><i data-lucide="undo-2"></i></button>
+            <button type="button" id="btnMdRedo" title="Redo" aria-label="Redo" disabled><i data-lucide="redo-2"></i></button>
+            <button type="button" data-md="bold" title="Bold" aria-label="Bold"><i data-lucide="bold"></i></button>
+            <button type="button" data-md="italic" title="Italic" aria-label="Italic"><i data-lucide="italic"></i></button>
+            <button type="button" data-md="underline" title="Underline" aria-label="Underline"><i data-lucide="underline"></i></button>
+            <button type="button" data-md="link" title="Link" aria-label="Link"><i data-lucide="link"></i></button>
+            <button type="button" data-md="heading" title="Heading" aria-label="Heading"><i data-lucide="heading-2"></i></button>
+            <button type="button" data-md="bullet" title="Bullet list" aria-label="Bullet list"><i data-lucide="list"></i></button>
+            <button type="button" data-md="numbered" title="Numbered list" aria-label="Numbered list"><i data-lucide="list-ordered"></i></button>
+          </div>
+          <div id="fDescription" class="md-body md-editor" contenteditable="true" role="textbox" aria-multiline="true" aria-label="Description" data-placeholder="Write a description…"></div>
+        </div>
       </div>
       <div class="editor-actions">
         <button id="btnDeleteInEditor" class="danger" type="button" hidden><i data-lucide="trash-2"></i>Delete</button>
@@ -315,6 +350,6 @@
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
 <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js" crossorigin=""></script>
 <script src="assets/firebase-config.js"></script>
-<script src="assets/app.js?v=36"></script>
+<script src="assets/app.js?v=44"></script>
 </body>
 </html>
