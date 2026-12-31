@@ -126,7 +126,7 @@ function toggleDropdown(el) {
 function hideLoading() { animateHide($('#loadingGate'), 200); }
 function permissionHint(e) {
   return (e && String(e.code || '').includes('permission-denied'))
-    ? ' Publish the rules from firestore.rules (Firestore Database → Rules → Publish), then reload.'
+    ? ' Cloud permissions are not set yet. Reload after the rules are published.'
     : '';
 }
 
@@ -169,7 +169,7 @@ let uploadTimer = null;
 /* Local cache of my own map (keyed by uid): first load reads Firestore once and
    stores the payload here; reloads reuse it instead of spending a read.
    Successful saves refresh it. Shared maps are never cached, so revoked
-   access takes effect immediately. "Sync from Firebase" (settings) bypasses it. */
+   access takes effect immediately. "Sync from Cloud" (settings) bypasses it. */
 const cacheKeyFor = (ownerUid) => `ap-map-cache-${ownerUid}`;
 function readMapCache(ownerUid) {
   if (!ownerUid) return null;
@@ -193,7 +193,7 @@ function applyParsedPayload(parsed) {
   customLists = [...new Set([...savedLists.map((s) => String(s).trim()).filter(Boolean), ...locations.flatMap((l) => l.lists)])];
 }
 function persist() {
-  setStatus('Saving to Firebase…');
+  setStatus('Saving to Cloud…');
   clearTimeout(uploadTimer);
   uploadTimer = setTimeout(uploadCloud, 600);
 }
@@ -203,19 +203,19 @@ async function uploadCloud() {
   const json = JSON.stringify(cloudPayload());
   // Firestore documents are limited to 1 MiB. Warn instead of failing silently.
   if (new TextEncoder().encode(json).length > 1_000_000) {
-    setStatus('Save failed — your locations exceed Firestore’s 1 MB document limit. Shorten some descriptions, or download a backup.');
-    message('Too large for one Firestore document (1 MB limit). Shorten descriptions so everything fits.');
+    setStatus('Save failed — your map is too large. Shorten some descriptions, or download a backup.');
+    message('Your map is too large for Cloud storage. Shorten descriptions so everything fits.');
     return;
   }
   try {
     const savedAt = new Date().toISOString();
     await FB.sdk.firestore.setDoc(mapDocRef(), { json, updatedAt: savedAt });
     if (!activeMap) writeMapCache(FB.user.uid, json, savedAt); // remember the change locally too
-    setStatus('Saved to Firebase · ' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+    setStatus('Saved to Cloud · ' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
   } catch (e) {
     console.error(e);
     setStatus('Save failed — changes are not in the cloud yet. Try again or download a backup now.');
-    message('Could not save to Firebase.' + permissionHint(e) + ' Download a backup from the sidebar to keep these changes.');
+    message('Could not save to the Cloud.' + permissionHint(e) + ' Download a backup from the sidebar to keep these changes.');
   }
 }
 async function loadCloud(force = false) {
@@ -224,7 +224,7 @@ async function loadCloud(force = false) {
     if (cached) {
       try {
         applyParsedPayload(JSON.parse(cached.json));
-        setStatus(locations.length ? `Loaded from Firebase · ${locations.length} location(s)` : 'Connected. No locations yet.');
+        setStatus(locations.length ? `Loaded from Cloud · ${locations.length} location(s)` : 'Connected. No locations yet.');
         return true; // no Firestore read spent
       } catch (e) {
         console.error('Ignored corrupt local map cache', e);
@@ -246,13 +246,13 @@ async function loadCloud(force = false) {
     const parsed = typeof data.json === 'string' ? JSON.parse(data.json) : data;
     applyParsedPayload(parsed);
     if (!activeMap) writeMapCache(FB.user.uid, typeof data.json === 'string' ? data.json : JSON.stringify(parsed), data.updatedAt);
-    setStatus(locations.length ? `Loaded from Firebase · ${locations.length} location(s)` : 'Connected. No locations yet.');
+    setStatus(locations.length ? `Loaded from Cloud · ${locations.length} location(s)` : 'Connected. No locations yet.');
     return true;
   } catch (e) {
     console.error(e);
     locations = [];
-    setStatus('Could not load from Firebase. Check Firestore rules, or restore a backup below.');
-    message('Could not load from Firebase (' + (e.code || e.message) + ').' + permissionHint(e) + ' Use “Restore backup” if you have a downloaded copy.');
+    setStatus('Could not load from the Cloud. Check your connection or restore a backup below.');
+    message('Could not load from the Cloud (' + (e.code || e.message) + ').' + permissionHint(e) + ' Use “Restore backup” if you have a downloaded copy.');
     return false;
   }
 }
@@ -286,7 +286,9 @@ function normalize(l) {
 const emailKey = (e) => String(e || '').trim().toLowerCase();
 const shareDocRef = () => FB.sdk.firestore.doc(FB.db, `shares/${FB.user.uid}`);
 const shareIndexRef = (email) => FB.sdk.firestore.doc(FB.db, `shareIndex/${emailKey(email)}`);
-let mySharesCache = [], sharedWithMeCache = [], hiddenSharedCache = [];
+const shareRevokeRef = (ownerUid) => FB.sdk.firestore.doc(FB.db, `shareRevoke/${ownerUid}`);
+const shareNoticeRef = (ownerUid) => FB.sdk.firestore.doc(FB.db, `shareNotices/${ownerUid}`);
+let mySharesCache = [], sharedWithMeCache = [], hiddenSharedCache = [], pendingRevokeItem = null;
 // Granular permissions. Viewer group applies to everyone; editor group only
 // takes effect for editors. Legacy entries (role + canDelete) migrate here.
 function cleanPermissions(raw) {
@@ -346,7 +348,11 @@ async function writeShareIndex(email, ownerUid, entryOrNull) {
   let items = snap.exists() && Array.isArray(snap.data().items) ? snap.data().items : [];
   items = items.filter((i) => i && i.ownerUid !== ownerUid);
   if (entryOrNull) items.push({ ownerUid, ownerEmail: FB.user.email || '', role: entryOrNull.role === 'editor' ? 'editor' : 'viewer' });
-  await FB.sdk.firestore.setDoc(ref, { email: emailKey(email), items, updatedAt: new Date().toISOString() });
+  if (!items.length) {
+    await FB.sdk.firestore.deleteDoc(ref);
+  } else {
+    await FB.sdk.firestore.setDoc(ref, { email: emailKey(email), items, updatedAt: new Date().toISOString() });
+  }
 }
 async function loadSharedWithMe() {
   const myEmail = emailKey(FB.user.email || '');
@@ -418,7 +424,7 @@ async function openSharedMap(item) {
   if (!permissions.viewSpots) { message('The map owner has turned off spot viewing for your access.'); return false; }
   const ok = await switchActiveMap({ ownerUid: item.ownerUid, ownerEmail: item.ownerEmail || 'Shared map', role, permissions });
   if (ok) { closeShare(); message(`Opened ${item.ownerEmail || 'shared map'} (${role === 'editor' ? 'can edit' : 'view only'}).`); }
-  else message('Could not open that shared map — access may have been removed. Publish the new firestore.rules if this keeps happening.');
+  else message('Could not open that shared map — access may have been removed or the Cloud permissions need to be updated.');
   return ok;
 }
 let permPopupTarget = null, shareDraftPerms = null, shareFormRole = 'viewer';
@@ -471,6 +477,29 @@ async function savePermPopup() {
     message(`Permissions updated for ${email}.`);
   } catch (err) { console.error(err); message('Could not update permissions (' + (err.code || err.message) + ').' + permissionHint(err)); }
 }
+async function cleanupAccessNotices(seen) {
+  if (!seen.length || activeMap) return;
+  const seenKeys = new Set(seen.map((n) => `${n.granteeUid}|${n.revokedAt}`));
+  const seenUids = new Set(seen.map((n) => n.granteeUid));
+  try {
+    const revokeRef = shareRevokeRef(FB.user.uid);
+    const rs = await FB.sdk.firestore.getDoc(revokeRef);
+    if (rs.exists()) {
+      const uids = (rs.data().revokedUids || []).filter((u) => !seenUids.has(u));
+      const emails = (rs.data().revokedEmails || []).filter((e) => !seen.some((n) => n.granteeEmail === e));
+      if (!uids.length) await FB.sdk.firestore.deleteDoc(revokeRef);
+      else await FB.sdk.firestore.setDoc(revokeRef, { ownerUid: FB.user.uid, revokedUids: uids, revokedEmails: emails, updatedAt: new Date().toISOString() });
+    }
+    const ref = shareNoticeRef(FB.user.uid);
+    const ns = await FB.sdk.firestore.getDoc(ref);
+    if (ns.exists()) {
+      const fresh = Array.isArray(ns.data().entries) ? ns.data().entries : [];
+      const remaining = fresh.filter((n) => !seenKeys.has(`${n.granteeUid}|${n.revokedAt}`));
+      if (!remaining.length) await FB.sdk.firestore.deleteDoc(ref);
+      else await FB.sdk.firestore.setDoc(ref, { ownerUid: FB.user.uid, entries: remaining, updatedAt: new Date().toISOString() });
+    }
+  } catch (e) { console.error('Access notice cleanup failed', e); }
+}
 async function renderSharePanel() {
   const viewing = !!activeMap;
   $('#shareMineSection').hidden = viewing;
@@ -478,7 +507,7 @@ async function renderSharePanel() {
   try {
     const withMe = await loadSharedWithMe();
     $('#sharedWithMeList').innerHTML = (withMe.length ? withMe.map((i) => `
-      <div class="share-row"><span class="share-email" title="${esc(i.ownerEmail)}">${esc(i.ownerEmail)}</span><span class="role-chip">${i.role === 'editor' ? 'Can edit' : 'Can view'}</span><button class="plain" type="button" data-withme-action="open" data-owner="${esc(i.ownerUid)}">Open</button><button class="icon-btn small" type="button" data-withme-action="unlist" data-owner="${esc(i.ownerUid)}" aria-label="Hide from my list" data-tip="Hide from my list"><i data-lucide="x"></i></button></div>`).join('')
+      <div class="share-row"><span class="share-email" title="${esc(i.ownerEmail)}">${esc(i.ownerEmail)}</span><span class="role-chip">${i.role === 'editor' ? 'Can edit' : 'Can view'}</span><button class="plain" type="button" data-withme-action="open" data-owner="${esc(i.ownerUid)}">Open</button><button class="danger icon-btn small" type="button" data-withme-action="delete" data-owner="${esc(i.ownerUid)}" aria-label="Delete shared access" data-tip="Delete access"><i data-lucide="trash-2"></i></button></div>`).join('')
       : '<p class="muted share-empty">Nothing shared with you yet.</p>')
       + (hiddenSharedCache.length ? `<p class="share-subhead">Hidden</p>` + hiddenSharedCache.map((i) => `
       <div class="share-row"><span class="share-email" title="${esc(i.ownerEmail)}">${esc(i.ownerEmail)}</span><span class="role-chip">${i.role === 'editor' ? 'Can edit' : 'Can view'}</span><button class="plain" type="button" data-withme-action="restore" data-owner="${esc(i.ownerUid)}">Restore</button></div>`).join('') : '');
@@ -489,6 +518,15 @@ async function renderSharePanel() {
       $('#shareList').innerHTML = entries.length ? entries.map((s) => `
         <div class="share-row"><span class="share-email" title="${esc(s.email)}">${esc(s.email)}</span><span class="role-chip">${s.role === 'editor' ? 'Can edit' : 'Can view'}</span><button class="plain" type="button" data-share-action="role" data-email="${esc(s.email)}">${s.role === 'editor' ? 'Make viewer' : 'Make editor'}</button><button class="icon-btn small" type="button" data-share-action="permsettings" data-email="${esc(s.email)}" aria-label="Permissions for ${esc(s.email)}" data-tip="Permissions"><i data-lucide="settings-2"></i></button><button class="icon-btn small" type="button" data-share-action="remove" data-email="${esc(s.email)}" aria-label="Remove access for ${esc(s.email)}" data-tip="Remove access"><i data-lucide="x"></i></button></div>`).join('')
         : '<p class="muted share-empty">No one yet.</p>';
+      try {
+        const noticeRef = shareNoticeRef(FB.user.uid);
+        const noticeSnap = await FB.sdk.firestore.getDoc(noticeRef);
+        const notices = noticeSnap.exists() && Array.isArray(noticeSnap.data().entries) ? noticeSnap.data().entries : [];
+        $('#accessRemovalsList').innerHTML = notices.length ? notices.map((n) => `
+          <div class="share-row"><span class="share-email">${esc(n.granteeEmail || 'A shared person')} removed their own access<br><span class="loc-meta">${esc(fmtDate(n.revokedAt))}</span></span></div>`).join('')
+          : '<p class="muted share-empty">None.</p>';
+        if (notices.length) cleanupAccessNotices(notices);
+      } catch (e) { $('#accessRemovalsList').innerHTML = '<p class="muted share-empty">None.</p>'; }
       try {
         const reqs = await loadDeleteRequests(FB.user.uid);
         $('#deleteRequestsList').innerHTML = reqs.length ? reqs.map((r) => `
@@ -539,7 +577,7 @@ function downloadBackup() {
   a.download = `all-purpose-map-backup-${new Date().toISOString().slice(0, 10)}.json`;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
-  message('Backup downloaded. Keep it somewhere safe — “Restore backup” loads it back into Firebase.');
+  message('Backup downloaded. Keep it somewhere safe — “Restore backup” loads it back into the Cloud.');
 }
 let pendingRestore = null;
 function closeRestore() { pendingRestore = null; animateHide($('#restoreModal'), 180); }
@@ -551,7 +589,7 @@ function applyPendingRestore() {
   listFilter = '';
   closeRestore();
   persist(); renderAll();
-  message(`Restored ${cleaned.length} location(s) to Firebase.`);
+  message(`Restored ${cleaned.length} location(s) to the Cloud.`);
 }
 async function restoreBackup(file) {
   if (activeMap) { message('Switch back to “My map” before restoring a backup.'); return; }
@@ -1529,7 +1567,7 @@ const LEGAL_DOCS = {
       <p>All Purpose Exploration Map is a private, sign-in-only map for saving places to explore. This policy explains what information the site uses, where it is stored, and who can see it. It is a plain-language summary for this specific site, not a generic boilerplate.</p>
       <h3>Information used to run the site</h3>
       <ul>
-        <li><strong>Google sign-in.</strong> Signing in uses Firebase Authentication with Google. Google provides your account email, display name and user ID so the site knows which map is yours. The site does not ask for or store your Google password.</li>
+        <li><strong>Google sign-in.</strong> Signing in uses Google to identify your account. Google provides your account email, display name and user ID so the site knows which map is yours. The site does not ask for or store your Google password.</li>
         <li><strong>Your map content.</strong> Location names, coordinates, categories, statuses, tags, lists, descriptions, pin colours and icons that you — or people you have shared your map with — add.</li>
         <li><strong>Sharing settings.</strong> Email addresses and roles (view, edit, delete permission) for people a map is shared with, plus deletion requests and who made them.</li>
         <li><strong>On this device.</strong> Your theme, map layer options, last map position, and a local copy of your own map are kept in browser storage so the site loads faster and keeps you signed in. Signing out clears the cached copy of your map on this device.</li>
@@ -1537,7 +1575,7 @@ const LEGAL_DOCS = {
       <h3>Third-party services</h3>
       <p>Running the site depends on outside services, and using them sends them request data such as your IP address and browser details:</p>
       <ul>
-        <li><strong>Google Firebase / Firestore</strong> — sign-in and storage of map documents.</li>
+        <li><strong>Google Cloud services</strong> — sign-in and storage of map documents.</li>
         <li><strong>GitHub Pages</strong> — hosting of the site files.</li>
         <li><strong>Esri</strong> — map tiles.</li>
         <li><strong>OpenStreetMap Nominatim</strong> — place-name search results.</li>
@@ -1600,8 +1638,8 @@ function friendlyAuthError(e) {
     'auth/cancelled-popup-request': 'Google sign-in was cancelled.',
     'auth/popup-blocked': 'The Google sign-in popup was blocked. Allow popups for this site and try again.',
     'auth/account-exists-with-different-credential': 'That Google account is already linked to a different sign-in method on this project.',
-    'auth/unauthorized-domain': 'This domain is not authorised. Firebase Console > Authentication > Settings > Authorized domains: add your GitHub Pages domain.',
-    'auth/operation-not-allowed': 'Google sign-in is not enabled. Firebase Console > Authentication > Sign-in method > Google.',
+    'auth/unauthorized-domain': 'This domain is not authorised. The site owner needs to add this domain to the sign-in authorized domains.',
+    'auth/operation-not-allowed': 'Google sign-in is not enabled for this site. Please contact the site owner.',
   };
   return m[e && e.code] || ('Sign-in failed (' + ((e && e.code) || e) + '). See README.');
 }
@@ -1937,18 +1975,13 @@ function wireUI() {
     const item = sharedWithMeCache.find((i) => i.ownerUid === btn.dataset.owner) || hiddenSharedCache.find((i) => i.ownerUid === btn.dataset.owner);
     if (!item) return;
     if (btn.dataset.withmeAction === 'open') { await openSharedMap(item); return; }
-    if (btn.dataset.withmeAction === 'restore') {
-      setHiddenShareIds(hiddenShareIds().filter((id) => id !== item.ownerUid));
-      await renderSharePanel();
-      message('Shared map restored to your list.');
+    if (btn.dataset.withmeAction === 'delete') {
+      pendingRevokeItem = item;
+      $('#revokeText').textContent = `Delete your access to “${item.ownerEmail || 'this shared map'}”? You won’t be able to open it unless the owner shares it again.`;
+      cancelHide($('#revokeModal')); $('#revokeModal').hidden = false;
       return;
     }
-    // Hide only (kept recoverable below, and rediscovered from the owner's
-    // share list on future visits) — this no longer orphans the shared map.
-    const ids = hiddenShareIds();
-    if (!ids.includes(item.ownerUid)) setHiddenShareIds([...ids, item.ownerUid]);
     await renderSharePanel();
-    message('Hidden from your list. The owner hasn’t removed your access — restore it below any time.');
   });
 
   let syncInFlight = false;
@@ -1964,11 +1997,70 @@ function wireUI() {
     animateHide($('#settingsMenu'));
     try {
       const ok = await loadCloud(true); // bypass the local cache and re-read
-      if (ok) { selectedId = null; closeDetail(); renderAll(); message('Synced from Firebase.'); }
+      if (ok) { selectedId = null; closeDetail(); renderAll(); message('Synced from Cloud.'); }
     } finally { syncInFlight = false; }
   });
   $('#btnExport').addEventListener('click', downloadBackup);
   $('#importFile').addEventListener('change', (e) => { if (e.target.files[0]) restoreBackup(e.target.files[0]); e.target.value = ''; });
+  function closeRevoke() { pendingRevokeItem = null; animateHide($('#revokeModal'), 180); }
+  $('#btnCloseRevoke').addEventListener('click', closeRevoke);
+  $('#btnRevokeCancel').addEventListener('click', closeRevoke);
+  $('#revokeModal').addEventListener('click', (e) => { if (e.target.id === 'revokeModal') closeRevoke(); });
+  $('#btnRevokeConfirm').addEventListener('click', async () => {
+    if (!pendingRevokeItem) return;
+    const item = pendingRevokeItem;
+    try {
+      // Remove this grantee from the owner's share grant document.
+      const ownerSharesRef = FB.sdk.firestore.doc(FB.db, `shares/${item.ownerUid}`);
+      const sharesSnap = await FB.sdk.firestore.getDoc(ownerSharesRef);
+      if (sharesSnap.exists()) {
+        const shareData = sharesSnap.data() || {};
+        const entries = cleanShares(shareData.entries).filter((s) => s.email !== emailKey(FB.user.email));
+        await FB.sdk.firestore.setDoc(ownerSharesRef, {
+          ...shareData,
+          ownerUid: item.ownerUid,
+          entries,
+          viewerEmails: entries.filter((s) => s.role === 'viewer').map((s) => s.email),
+          editorEmails: entries.filter((s) => s.role === 'editor').map((s) => s.email),
+          updatedAt: new Date().toISOString(),
+        });
+      }
+      // Remove it from this user's own discovery index.
+      await writeShareIndex(FB.user.email, item.ownerUid, null);
+      setHiddenShareIds(hiddenShareIds().filter((id) => id !== item.ownerUid));
+      try {
+        const revokeRef = shareRevokeRef(item.ownerUid);
+        const rs = await FB.sdk.firestore.getDoc(revokeRef);
+        const uids = rs.exists() && Array.isArray(rs.data().revokedUids) ? rs.data().revokedUids : [];
+        const emails = rs.exists() && Array.isArray(rs.data().revokedEmails) ? rs.data().revokedEmails : [];
+        await FB.sdk.firestore.setDoc(revokeRef, {
+          ownerUid: item.ownerUid,
+          revokedUids: [...new Set([...uids, FB.user.uid])],
+          revokedEmails: [...new Set([...emails, FB.user.email || ''].filter(Boolean))],
+          updatedAt: new Date().toISOString(),
+        });
+        const noticeRef = shareNoticeRef(item.ownerUid);
+        const ns = await FB.sdk.firestore.getDoc(noticeRef);
+        const entries = ns.exists() && Array.isArray(ns.data().entries) ? ns.data().entries : [];
+        await FB.sdk.firestore.setDoc(noticeRef, {
+          ownerUid: item.ownerUid,
+          entries: [...entries.filter((n) => n && n.granteeUid !== FB.user.uid), {
+            granteeUid: FB.user.uid,
+            granteeEmail: FB.user.email || '',
+            revokedAt: new Date().toISOString(),
+          }],
+          updatedAt: new Date().toISOString(),
+        });
+      } catch (e) { console.error('Revoke notice write failed (access already removed)', e); }
+      closeRevoke();
+      if (activeMap && activeMap.ownerUid === item.ownerUid) await switchActiveMap(null);
+      await renderSharePanel();
+      message('Shared access deleted. The owner has been notified.');
+    } catch (err) {
+      console.error(err);
+      message('Could not delete shared access (' + (err.code || err.message) + ').' + permissionHint(err));
+    }
+  });
   $('#btnCloseLink').addEventListener('click', closeLinkPopup);
   $('#btnCancelLink').addEventListener('click', closeLinkPopup);
   $('#linkModal').addEventListener('click', (e) => { if (e.target.id === 'linkModal') closeLinkPopup(); });
@@ -2005,7 +2097,7 @@ function wireUI() {
 
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
-    closeEditor(); closeSpotPage(); closeRestore(); closePermPopup(); closeLinkPopup(); closeLegal(); closeShare(); closeDetail(); setPickMode(false); closeContextMenu(); closeSidebarMobile();
+    closeEditor(); closeSpotPage(); closeRestore(); closeRevoke(); closePermPopup(); closeLinkPopup(); closeLegal(); closeShare(); closeDetail(); setPickMode(false); closeContextMenu(); closeSidebarMobile();
     animateHide($('#placeResults'), 140); animateHide($('#settingsMenu')); animateHide($('#layerMenu'));
   });
 
@@ -2057,7 +2149,7 @@ function wireUI() {
     console.error(e);
     $('#authGate').hidden = false;
     hideLoading();
-    $('#authError').textContent = 'Could not load Firebase (' + (e.code || e.message) + '). Check the values in assets/firebase-config.js.';
+    $('#authError').textContent = 'Could not load the Cloud (' + (e.code || e.message) + '). Please try again.';
     $('#btnGoogle').disabled = true;
   }
 })();
